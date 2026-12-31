@@ -28,3 +28,5 @@ ksefiarz-kopia-*.json
 *.store
 *.store-wal
 *.store-shm
+# Wyjątek: fikcyjna baza w starym formacie do testu migracji
+!Tests/KsefiarzCoreTests/Fixtures/baza-v14.store
