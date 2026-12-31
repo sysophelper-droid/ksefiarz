@@ -394,6 +394,10 @@ Tests/KsefiarzCoreTests/          # Swift Testing — model, parser, usługa, kr
 - **Biała lista** — przycisk „Sprawdź rachunek na białej liście”
   w szczegółach faktury zakupowej weryfikuje rachunek sprzedawcy
   w wykazie podatników VAT (istotne przy przelewach powyżej 15 000 zł).
+  Dane pochodzą z publicznej usługi MF `wykazpodatnikowvat.mf.gov.pl`, która
+  ma dzienny limit zapytań (100 wyszukiwań po NIP). Wyczerpany limit, brak
+  połączenia i awaria usługi są pokazywane jako „Nie sprawdzono rachunku”,
+  a nie jako rachunek spoza wykazu.
 - **Faktury kosztowe spoza KSeF** — „Dodaj zakup” na liście zakupów:
   ręczne wprowadzanie dokumentów, których nie ma w KSeF (faktury
   zagraniczne, paragony z NIP) dla pełnego obrazu VAT i przepływów.
