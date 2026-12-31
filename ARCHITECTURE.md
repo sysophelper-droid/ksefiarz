@@ -173,9 +173,13 @@ Sources/KsefiarzCore/
                UE po prefiksie kraju w numerze VAT, towar/usługa z CN/PKWiU,
                kwoty w pełnych złotych per kontrahent; import usług i OSS
                poza VAT-UE),
-               PaymentDemandEngine (odsetki od salda, pozycje dokumentów
-               windykacyjnych — przypomnienie/wezwanie/nota/EPU;
+               PaymentDemandEngine (odsetki od salda osobno za każde
+               półrocze, pozycje dokumentów windykacyjnych —
+               przypomnienie/wezwanie/nota/EPU;
                PDF w Services/PaymentDemandPDFGenerator),
+               StatutoryInterestRates (tabela odsetek ustawowych
+               w transakcjach handlowych z obwieszczeń M.P. — sekcja
+               „Windykacja”),
                DebtCollectionEngine (ścieżka windykacji C3: etapy
                DebtCollectionStage z dat działań na fakturze, sugestia
                następnego kroku eskalacji, dane do pozwu EPU — WPS,
@@ -552,6 +556,34 @@ Scripts/build-app.sh                   # składanie bundla .app
   `collectionAction` mapuje dokument na stemplowane działanie. Dane EPU
   nie mają PDF (`PaymentDemandPDFGenerator` zwraca nil) — wynik to tekst
   do przepisania do formularza e-sad.gov.pl (zapis TXT / schowek).
+- **Odsetki ustawowe w transakcjach handlowych** (źródła sprawdzone
+  31.12.2026 w API ELI): ustawa z 8.03.2013 (t.j. Dz.U. 2023 poz. 1790) —
+  stopa referencyjna NBP + 10 p.p., a gdy dłużnikiem jest podmiot publiczny
+  będący podmiotem leczniczym + 8 p.p. (art. 4 pkt 3). O stopie w całym
+  półroczu decyduje stopa NBP z 1 stycznia albo 1 lipca (art. 11b), wysokość
+  ogłasza minister w M.P. (art. 11c). `StatutoryInterestRates.table` ma
+  wszystkie obwieszczenia od 1.01.2016; **nowe obwieszczenie = nowy wiersz na
+  końcu tabeli** (ukazuje się w drugiej połowie czerwca i grudnia).
+  - Do 31.12.2019 była jedna stawka, NBP + 8 p.p. Nowe obejmują też
+    transakcje zawarte przed 2020 r., dla odsetek wymagalnych po 1.01.2020
+    (art. 20 ust. 3 ustawy z 19.07.2019, Dz.U. poz. 1649). Wyjątek
+    nieobsługiwany: umowy z zamówień publicznych wszczętych przed 1.01.2020
+    zostają przy starych przepisach (art. 20 ust. 6).
+  - `PaymentDemandEngine.interestPeriods` dzieli opóźnienie (od dnia po
+    terminie do dnia dokumentu włącznie) na półrocza; suma dni zawsze równa
+    się `daysOverdue`. Dni spoza tabeli dostają najbliższą znaną stopę
+    i `basis` inne niż `.announced`, z czego `interestWarnings` robi
+    ostrzeżenie w widoku, a PDF dopisek „ostatnie/najstarsze znane”.
+  - Kwota = saldo × Σ(stopa × dni) / 365, w `Decimal`, zaokrąglona do grosza
+    raz na fakturę. Mianownik 365 także w roku przestępnym to konwencja
+    aplikacji — ustawa go nie określa.
+  - Klucz `demand.interestRate` to wyłącznie WŁASNA stopa użytkownika: brak
+    wartości = automat, wartość (także z dawnej wersji lub kopii) = jedna
+    stopa za cały okres. Nie zapisuj tam wartości domyślnej. Rodzaj dłużnika
+    wybiera się przy dokumencie i nie jest nigdzie zapisywany.
+  - PDF wezwania i noty przy stawkach ustawowych ma tabelę „Wyliczenie
+    odsetek” (faktura, okres, dni, stopa, obwieszczenie) — pod podpisem,
+    a gdy się nie mieści, na dalszych stronach (`pages(for:)`).
 - **EPU (e-sąd) — fakty prawne** (zweryfikowane 14.07.2026): opłata od
   pozwu to czwarta część opłaty z art. 13 uksc, nie mniej niż 30 zł
   (art. 19 ust. 2 pkt 2 uksc). Art. 13 po nowelizacji od 23.09.2025:
@@ -565,6 +597,9 @@ Scripts/build-app.sh                   # składanie bundla .app
   stron i braku wcześniejszego wezwania. EPU nie przyjmuje załączników — dowody
   wyłącznie wskazuje się w pozwie; właściwy jest zawsze Sąd Rejonowy
   Lublin-Zachód w Lublinie (VI Wydział Cywilny).
+  Odsetek żąda się opisowo („ustawowe za opóźnienie w transakcjach
+  handlowych od dnia… do dnia zapłaty”) — bez stopy i kwoty, więc tekst jest
+  poprawny dla obu rodzajów dłużnika i niezależny od tabeli stawek.
 - **Przypomnienia e-mail** (C4): `PaymentReminderEngine.candidates` wybiera
   widoczne, nieopłacone faktury sprzedaży z terminem — okno przed terminem
   (`daysBeforeDue`, obejmuje dzień terminu, jedno uprzedzenie na okno)

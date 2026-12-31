@@ -527,9 +527,15 @@ Tests/KsefiarzCoreTests/          # Swift Testing — model, parser, usługa, kr
 - **Ścieżka windykacji** — dla dłużników z zaległymi fakturami (kandydaci
   ze struktury wiekowej Kokpitu, wejście też z menu listy sprzedaży) pełna
   eskalacja: **przypomnienie o płatności** (miękkie pismo bez odsetek) →
-  **wezwanie do zapłaty** (odsetki od salda według konfigurowalnej stopy
-  rocznej — domyślnie odsetki za opóźnienie w transakcjach handlowych) →
-  **nota odsetkowa** → **dane do pozwu EPU** (e-sąd). Pisma powstają jako
+  **wezwanie do zapłaty** (z odsetkami od salda) →
+  **nota odsetkowa** → **dane do pozwu EPU** (e-sąd). Domyślnie naliczane są
+  odsetki ustawowe za opóźnienie w transakcjach handlowych, osobno za każde
+  półrocze, według stawek z obwieszczeń w Monitorze Polskim (tabela w aplikacji
+  sięga do 30.06.2027). Przy dokumencie można zaznaczyć, że dłużnik jest
+  publicznym podmiotem leczniczym (stawka niższa o 2 p.p.), albo wpisać własną
+  stopę, np. umowną. Wydruk podaje okresy, dni, stopy i numery obwieszczeń,
+  więc kwotę da się przeliczyć; gdy opóźnienie wykracza poza znane stawki,
+  aplikacja liczy najbliższą znaną i ostrzega. Pisma powstają jako
   PDF z tabelą zaległości i sumami per waluta — do zapisu albo wysyłki
   e-mailem na adres ze słownika kontrahentów. Dane do EPU to komplet do
   przepisania do formularza na e-sad.gov.pl: strony, wartość przedmiotu
