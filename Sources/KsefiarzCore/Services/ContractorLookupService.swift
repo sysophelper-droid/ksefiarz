@@ -68,7 +68,7 @@ public struct ContractorLookupService {
     private let baseURL: URL
 
     public init(
-        transport: HTTPTransport = URLSession.shared,
+        transport: HTTPTransport = AppHTTP.session,
         baseURL: URL = ContractorLookupService.defaultBaseURL
     ) {
         self.transport = transport

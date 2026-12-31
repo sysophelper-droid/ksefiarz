@@ -365,7 +365,7 @@ public final class KSeFService {
         nip: String,
         authToken: String,
         certificate: KSeFCertificate? = nil,
-        transport: HTTPTransport = URLSession.shared,
+        transport: HTTPTransport = AppHTTP.session,
         publicKeyResolver: @escaping PublicKeyResolver = KSeFCrypto.publicKey(fromDERCertificate:)
     ) {
         self.environment = environment
