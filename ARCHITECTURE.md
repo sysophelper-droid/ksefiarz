@@ -1011,7 +1011,8 @@ z 31.12.2026:
   i wyszukiwarkę WWW. Dlatego testy nigdy nie odpytują usługi.
 - **Awaria to nie werdykt.** `notFound` wymaga jawnego `subject: null` albo
   `requestId` w odpowiedzi, a `verifyAccount` zwraca `false` wyłącznie dla
-  `NIE` (lub numeru, który nie ma 26 cyfr). Limit, brak sieci, HTML zamiast
+  `NIE`. Numer, który nie jest 26-cyfrowym NRB (np. zagraniczny IBAN), daje
+  `invalidAccount` bez zapytania. Limit, brak sieci, HTML zamiast
   JSON i pusty wynik kończą się osobnymi przypadkami `LookupError`; w widoku
   faktury to pomarańczowe „Nie sprawdzono rachunku”, a nie czerwone „BRAK”.
 

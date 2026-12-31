@@ -21,12 +21,15 @@ public struct ContractorLookupResult: Equatable, Sendable {
 /// Kontrakt sprawdzony w dokumentacji MF 1.6.2 z 05.11.2026: status 200 niesie
 /// wynik, a błędy mają postać `{"code":"WL-…","message":"…"}` ze statusem 400,
 /// 429 (`WL-191`, dzienny limit) albo 500. Każda awaria kończy się wyjątkiem:
-/// `notFound` to odpowiedź wykazu, a `false` z `verifyAccount` to `NIE` wykazu
-/// albo numer, który nie ma 26 cyfr (bez zapytania).
+/// `notFound` to odpowiedź wykazu, a `false` z `verifyAccount` to wyłącznie
+/// `NIE` wykazu.
 public struct ContractorLookupService {
 
     public enum LookupError: LocalizedError, Equatable {
         case invalidNIP
+        /// Numer nie jest 26-cyfrowym polskim NRB (np. zagraniczny IBAN) —
+        /// wykaz takich rachunków nie obejmuje, więc nie ma o co pytać.
+        case invalidAccount
         /// Wykaz odpowiedział, że nie zna podmiotu (to nie jest awaria).
         case notFound
         /// Wyczerpany dzienny limit zapytań dla adresu IP (HTTP 429 / WL-191).
@@ -41,6 +44,8 @@ public struct ContractorLookupService {
             switch self {
             case .invalidNIP:
                 return "Nieprawidłowy NIP — wymagane 10 cyfr z poprawną sumą kontrolną."
+            case .invalidAccount:
+                return "Numer nie jest polskim rachunkiem (26 cyfr NRB), a wykaz obejmuje tylko takie rachunki."
             case .notFound:
                 return "Nie znaleziono podmiotu o podanym NIP w wykazie podatników VAT."
             case .limitExceeded:
@@ -108,8 +113,7 @@ public struct ContractorLookupService {
     public func verifyAccount(nip: String, account: String, date: Date = .now) async throws -> Bool {
         let cleanedNIP = nip.filter(\.isNumber)
         guard InvoiceValidator.isValidNIP(cleanedNIP) else { throw LookupError.invalidNIP }
-        let needle = Self.normalizedAccount(account)
-        guard needle.count == 26 else { return false }
+        guard let needle = Self.normalizedAccount(account) else { throw LookupError.invalidAccount }
 
         let decoded: CheckResponse = try await fetch(
             "/api/check/nip/\(cleanedNIP)/bank-account/\(needle)", date: date
@@ -178,9 +182,14 @@ public struct ContractorLookupService {
         }
     }
 
-    /// Numer rachunku sprowadzony do samych cyfr (NRB, 26 cyfr).
-    static func normalizedAccount(_ account: String) -> String {
-        String(account.filter(\.isNumber).suffix(26))
+    /// Numer rachunku jako 26 cyfr NRB (bez spacji, myślników i prefiksu PL);
+    /// `nil`, gdy to nie jest polski numer. Nie obcina dłuższych numerów, bo
+    /// końcówka zagranicznego IBAN-u to już inny rachunek.
+    static func normalizedAccount(_ account: String) -> String? {
+        var cleaned = account.uppercased().filter { $0.isLetter || $0.isNumber }
+        if cleaned.hasPrefix("PL") { cleaned.removeFirst(2) }
+        guard cleaned.count == 26, cleaned.allSatisfy({ $0.isASCII && $0.isNumber }) else { return nil }
+        return cleaned
     }
 
     // MARK: Parsowanie adresu

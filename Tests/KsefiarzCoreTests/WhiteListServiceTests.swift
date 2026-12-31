@@ -104,6 +104,30 @@ struct WhiteListEndpointTests {
 @Suite("Biała lista — awaria usługi to nie werdykt")
 struct WhiteListOutageTests {
 
+    @Test("Numer inny niż polski NRB nie jest „spoza listy” i nie wywołuje zapytania", arguments: [
+        "DE89 3704 0044 0532 0130 00",
+        "FR14 2004 1010 0505 0001 3M02 606",
+        "MT84MALT011000012345MTLCAST001S",
+        "1234",
+        "",
+    ])
+    func numerInnyNizNRB(_ foreign: String) async {
+        let transport = MockTransport()
+        await #expect(throws: ContractorLookupService.LookupError.invalidAccount) {
+            _ = try await ContractorLookupService(transport: transport).verifyAccount(nip: nip, account: foreign)
+        }
+        #expect(transport.requests.isEmpty)
+    }
+
+    @Test("Polski rachunek z prefiksem PL, spacjami lub myślnikami jest sprowadzany do 26 cyfr", arguments: [
+        "PL26 1090 2402 0000 0006 1234 5678",
+        "pl26109024020000000612345678",
+        "26-1090-2402-0000-0006-1234-5678",
+    ])
+    func normalizacjaNRB(_ raw: String) {
+        #expect(ContractorLookupService.normalizedAccount(raw) == "26109024020000000612345678")
+    }
+
     @Test("Pobieranie danych po NIP zgłasza awarię, a nie brak podmiotu", arguments: Outage.all)
     fileprivate func awariaWyszukiwania(_ outage: Outage) async {
         await #expect(throws: outage.expected) {
