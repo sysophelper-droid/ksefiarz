@@ -1336,7 +1336,12 @@ nabywca UE) zweryfikowany oficjalną XSD (xmllint, 14.07.2026).
   „Sprzedawca"; zagraniczny VAT ID tylko z prefiksem z
   `VIESVerification.viesCountryCodes` i tylko w linii z „VAT"/„NIP";
   kwoty z trzech końcowych kolumn wiersza podsumowania „netto VAT brutto”
-  albo z etykiet. W obu układach suma musi zgadzać się co do grosza.
+  albo z etykiet. Po samodzielnym „Razem”, „Suma” lub „Ogółem” parser
+  rozpoznaje też trzy komórki w kolejnych liniach. Kwota w linii etykiety
+  ma pierwszeństwo przed liczbą pod etykietą. Parser zagląda pod samodzielną
+  etykietę tylko wtedy, gdy kolejna linia wygląda jak komórka kwoty.
+  Pomija wiersze pozycji z opisem lub stawką procentową.
+  W każdym układzie suma musi zgadzać się co do grosza.
   Rozbieżność blokuje uzupełnianie kwot, także z innych wierszy.
   Rachunek NRB sprawdza `ElixirPaymentExporter.isValidNRB` (numer w kontekście
   „nabywcy” tylko jako ostateczność). `resolvedAmounts()` wyprowadza
