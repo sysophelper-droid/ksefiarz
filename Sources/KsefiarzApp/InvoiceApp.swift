@@ -97,6 +97,7 @@ struct InvoiceApp: App {
     init() {
         Task.detached(priority: .utility) {
             AppHTTP.clearLegacyCacheIfNeeded()
+            EmailAttachmentFiles.removeExpired()
         }
 
         // Ikona w pasku menu (NSStatusItem). Uruchamiana stąd, a nie z delegata
