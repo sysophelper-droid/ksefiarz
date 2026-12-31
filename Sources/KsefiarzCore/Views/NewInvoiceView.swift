@@ -36,6 +36,8 @@ public struct NewInvoiceView: View {
     private var ksefToken: String { tokenStore.token }
     @AppStorage(AppSettingsKeys.environment) private var environmentRaw = KSeFEnvironment.test.rawValue
     @AppStorage(AppSettingsKeys.numberPattern) private var numberPattern = InvoiceNumberGenerator.defaultPattern
+    @AppStorage(AppSettingsKeys.exemptionBasisKind) private var defaultExemptionKindRaw = VATExemptionBasis.Kind.act.rawValue
+    @AppStorage(AppSettingsKeys.exemptionBasisText) private var defaultExemptionText = ""
     @AppStorage(AppSettingsKeys.prepaidForms) private var prepaidFormsRaw = PaymentFormPolicy.encode(PaymentFormPolicy.defaultPrepaidForms)
 
     // Pola formularza.
@@ -65,6 +67,13 @@ public struct NewInvoiceView: View {
     @State private var advanceRefsText = ""
 
     @State private var marginProcedure = ""
+    /// Podstawa zwolnienia z VAT (P_19A/P_19B/P_19C) — używana tylko, gdy
+    /// na fakturze jest pozycja „zw”.
+    @State private var exemptionKind: VATExemptionBasis.Kind = .act
+    @State private var exemptionText = ""
+    /// Stawki dokumentu, który edytujemy/korygujemy — pozostają do wyboru,
+    /// nawet jeśli nie proponujemy ich na nowych fakturach (WDT, eksport, np…).
+    @State private var documentRates: Set<VATRate> = []
     /// Bloki załącznika FA(3) (element Zalacznik).
     @State private var attachments: [FA3AttachmentBlock] = []
     @State private var isFetchingRate = false
@@ -297,8 +306,19 @@ public struct NewInvoiceView: View {
                 .filter { !$0.isEmpty },
             marginProcedure: marginProcedure,
             attachments: attachments,
+            exemptionBasis: VATExemptionBasis(kind: exemptionKind, text: exemptionText).normalized,
             correction: correctionInfo
         )
+    }
+
+    /// Wypełnia podstawę zwolnienia danymi dokumentu źródłowego, a gdy ich
+    /// nie ma — domyślną z Ustawień (wpisaną wcześniej przez użytkownika).
+    private func prefillExemptionBasis(_ basis: VATExemptionBasis?) {
+        let resolved = basis ?? VATExemptionBasis(
+            kindRaw: defaultExemptionKindRaw, text: defaultExemptionText
+        )
+        exemptionKind = resolved?.kind ?? .act
+        exemptionText = resolved?.normalizedText ?? ""
     }
 
     /// Pobiera kurs średni NBP z dnia poprzedzającego datę sprzedaży
@@ -481,6 +501,7 @@ public struct NewInvoiceView: View {
                             products: dictionaryProducts,
                             currencyCode: currency,
                             isRR: isRR,
+                            documentRates: documentRates,
                             canDelete: lines.count > 1
                         ) {
                             lines.removeAll { $0.id == line.id }
@@ -493,11 +514,31 @@ public struct NewInvoiceView: View {
                     }
                 }
 
+                if draft.hasExemptLines {
+                    Section("Zwolnienie z VAT") {
+                        Picker("Rodzaj podstawy", selection: $exemptionKind) {
+                            ForEach(VATExemptionBasis.Kind.allCases) { kind in
+                                Text(kind.displayName).tag(kind)
+                            }
+                        }
+                        TextField(
+                            "Podstawa zwolnienia",
+                            text: $exemptionText,
+                            prompt: Text(exemptionKind.example),
+                            axis: .vertical
+                        )
+                        .lineLimit(1...3)
+                        Text("Pozycja „zw” wymaga wskazania podstawy zwolnienia (pole \(exemptionKind.elementName), art. 106e ust. 1 pkt 19 ustawy o VAT). Domyślną treść ustawisz w Ustawieniach → Firma.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
                 Section("Uwagi") {
                     TextEditor(text: $notes)
                         .frame(minHeight: 56)
                         .font(.body)
-                    Text("Dopisek drukowany na fakturze (w XML: stopka faktury) — np. podstawa zwolnienia z VAT, informacja o mechanizmie podzielonej płatności.")
+                    Text("Dopisek drukowany na fakturze (w XML: stopka faktury) — np. numer zamówienia, informacja o mechanizmie podzielonej płatności.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -700,7 +741,7 @@ public struct NewInvoiceView: View {
         }
         // Zmiana rodzaju dokumentu przegenerowuje numer (każdy rodzaj ma
         // własną serię), ale nie nadpisuje numeru wpisanego ręcznie.
-        .onChange(of: invoiceType) { _, _ in
+        .onChange(of: invoiceType) { oldType, _ in
             if isRR {
                 paymentForm = .transfer
                 paymentBankAccount = ""
@@ -709,12 +750,16 @@ public struct NewInvoiceView: View {
                 marginProcedure = ""
                 // FA_RR(1) nie ma adnotacji P_17 — tryby się wykluczają.
                 isSelfInvoicing = false
+                // Dokument RR wczytany do edycji/korekty zachowuje własną
+                // stawkę zwrotu (np. historyczne 6,5%).
                 for index in lines.indices {
-                    lines[index].vatRate = .rr
+                    if !lines[index].vatRate.isFlatRateRefund { lines[index].vatRate = .rr }
                     lines[index].ossRate = nil
                 }
-            } else {
-                for index in lines.indices where lines[index].vatRate == .rr || lines[index].vatRate == .rrHistorical {
+            } else if oldType == "VAT_RR" {
+                // Tylko po faktycznym przejściu z RR — 7% bywa też historyczną
+                // stawką zwykłej faktury, której korekta nie może zmienić.
+                for index in lines.indices where lines[index].vatRate.isFlatRateRefund {
                     lines[index].vatRate = .standard
                 }
             }
@@ -739,6 +784,7 @@ public struct NewInvoiceView: View {
             prefillFromEditedInvoice()
             prefillFromCorrectedInvoice()
             prefillFromInitialDraft()
+            if exemptionText.isEmpty { prefillExemptionBasis(nil) }
             if paymentBankAccount.isEmpty, !swapsParties { paymentBankAccount = defaultBankAccount }
             prefillInvoiceNumber()
             loadContractors()
@@ -838,6 +884,8 @@ public struct NewInvoiceView: View {
         advanceRefsText = initial.advanceInvoiceRefs.joined(separator: "\n")
         marginProcedure = initial.marginProcedure
         attachments = initial.attachments
+        prefillExemptionBasis(initial.exemptionBasis)
+        documentRates = Set(lines.map(\.vatRate))
     }
 
     private func saveTemplate() {
@@ -886,7 +934,7 @@ public struct NewInvoiceView: View {
                 unit: line.unit,
                 quantity: line.quantity,
                 unitNetPrice: line.unitNetPrice,
-                vatRate: VATRate(rawValue: line.vatRate) ?? .standard,
+                vatRate: VATRate(stored: line.vatRate),
                 cnPkwiu: line.cnPkwiu,
                 gtu: line.gtu,
                 procedure: line.procedure,
@@ -897,6 +945,8 @@ public struct NewInvoiceView: View {
         if !storedLines.isEmpty {
             lines = storedLines
         }
+        prefillExemptionBasis(editing.documentExemptionBasis)
+        documentRates = Set(storedLines.map(\.vatRate))
     }
 
     /// Przy korekcie wypełnia formularz danymi faktury pierwotnej.
@@ -925,7 +975,7 @@ public struct NewInvoiceView: View {
                 unit: line.unit,
                 quantity: line.quantity,
                 unitNetPrice: line.unitNetPrice,
-                vatRate: VATRate(rawValue: line.vatRate) ?? .standard,
+                vatRate: VATRate(stored: line.vatRate),
                 cnPkwiu: line.cnPkwiu,
                 gtu: line.gtu,
                 procedure: line.procedure,
@@ -936,6 +986,8 @@ public struct NewInvoiceView: View {
         if !originalLines.isEmpty {
             lines = originalLines
         }
+        prefillExemptionBasis(original.documentExemptionBasis)
+        documentRates = Set(originalLines.map(\.vatRate))
     }
 
     /// Wzorzec numeracji właściwy dla bieżącego rodzaju dokumentu —
@@ -1227,6 +1279,7 @@ public struct NewInvoiceView: View {
         // przenieść dokument między sprzedażą a zakupami.
         invoice.kind = draft.isRR || draft.isSelfInvoicing ? .purchase : .sales
         invoice.attachmentJSON = draft.attachments.encodedJSON()
+        invoice.exemptionBasis = draft.effectiveExemptionBasis
         invoice.rawXmlContent = xml
         if let ksefId { invoice.ksefId = ksefId }
         if let sessionReference { invoice.ksefSessionReference = sessionReference }
@@ -1299,6 +1352,7 @@ public struct NewInvoiceView: View {
             kind: draft.isRR || draft.isSelfInvoicing ? .purchase : .sales
         )
         invoice.attachmentJSON = draft.attachments.encodedJSON()
+        invoice.exemptionBasis = draft.effectiveExemptionBasis
         modelContext.insert(invoice)
         // Pozycje przypisywane po wstawieniu do kontekstu (relacja SwiftData).
         invoice.lines = draft.lines.enumerated().map { offset, line in
@@ -1334,6 +1388,8 @@ struct InvoiceLineEditor: View {
     var currencyCode: String = "PLN"
     /// VAT RR ma osobne stawki i wymagane pole klasy/jakości (P_6C).
     var isRR: Bool = false
+    /// Stawki edytowanego/korygowanego dokumentu spoza zwykłej oferty.
+    var documentRates: Set<VATRate> = []
     let canDelete: Bool
     let onDelete: () -> Void
 
@@ -1381,13 +1437,15 @@ struct InvoiceLineEditor: View {
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 100)
                 Picker(isRR ? "Zwrot" : "VAT", selection: $line.vatRate) {
-                    ForEach(VATRate.allCases.filter { rate in
-                        isRR ? (rate == .rr || rate == .rrHistorical) : (rate != .rr && rate != .rrHistorical)
-                    }) { rate in
+                    ForEach(VATRate.choices(
+                        base: isRR ? VATRate.flatRateRefunds : VATRate.issuable,
+                        documentRates: isRR ? [] : documentRates,
+                        current: line.vatRate
+                    )) { rate in
                         Text(rate.displayName).tag(rate)
                     }
                 }
-                .frame(width: 110)
+                .frame(width: 130)
                 .disabled(line.ossRate != nil)
                 if !isRR {
                     TextField("OSS %", value: $line.ossRate, format: .number)

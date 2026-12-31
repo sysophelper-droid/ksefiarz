@@ -25,6 +25,11 @@ public enum InvoiceValidationError: LocalizedError, Equatable, Hashable, Sendabl
     case attachmentInvalidTable(Int)
     case invalidRRRate(Int)
     case invalidStandardInvoiceRate(Int)
+    case unrecognizedLineVATRate(Int)
+    case ambiguousOutsideCountryRate(Int)
+    case missingExemptionBasis
+    case exemptionBasisTooLong
+    case linesRequiredForVATRate
     case emptyRRQuality(Int)
     case unsupportedRRAttachment
     case selfInvoicingUnsupportedForRR
@@ -54,6 +59,11 @@ public enum InvoiceValidationError: LocalizedError, Equatable, Hashable, Sendabl
         case .attachmentInvalidTable(let index): return "Załącznik, blok \(index): tabela musi mieć od 1 do 20 kolumn i co najmniej jeden wiersz."
         case .invalidRRRate(let index): return "Pozycja \(index): faktura VAT RR dopuszcza wyłącznie stawkę zryczałtowanego zwrotu 7% lub 6,5%."
         case .invalidStandardInvoiceRate(let index): return "Pozycja \(index): stawki 7% i 6,5% są przeznaczone wyłącznie dla faktur VAT RR."
+        case .unrecognizedLineVATRate(let index): return "Pozycja \(index): stawka VAT nie została rozpoznana — wybierz ją z listy."
+        case .ambiguousOutsideCountryRate(let index): return "Pozycja \(index): stawka „np” wymaga doprecyzowania — wybierz „np I” (poza terytorium kraju) albo „np II” (usługa z art. 100 ust. 1 pkt 4 ustawy o VAT)."
+        case .missingExemptionBasis: return "Faktura z pozycją zwolnioną z VAT („zw”) musi wskazywać podstawę zwolnienia (art. 106e ust. 1 pkt 19 ustawy o VAT)."
+        case .exemptionBasisTooLong: return "Podstawa zwolnienia z VAT może mieć najwyżej \(VATExemptionBasis.maxLength) znaków."
+        case .linesRequiredForVATRate: return "Faktura bez pozycji może mieć wyłącznie stawkę 23%, a jej kwota VAT na to nie wskazuje — dodaj pozycje ze stawkami."
         case .emptyRRQuality(let index): return "Pozycja \(index): klasa lub jakość produktu/usługi rolniczej jest wymagana (P_6C)."
         case .unsupportedRRAttachment: return "Struktura FA_RR(1) nie obsługuje załączników FA(3)."
         case .selfInvoicingUnsupportedForRR: return "Samofakturowanie (P_17) nie dotyczy faktur VAT RR — struktura FA_RR(1) jest z natury wystawiana przez nabywcę i nie ma tej adnotacji."
@@ -138,14 +148,41 @@ public enum InvoiceValidator {
             if let ossRate = line.ossRate, !(0...100).contains(ossRate) {
                 errors.append(.invalidLineOSSRate(number))
             }
-            let isRRRate = line.vatRate == .rr || line.vatRate == .rrHistorical
+            let isRRRate = line.vatRate.isFlatRateRefund
             if draft.isRR {
                 if !isRRRate || line.ossRate != nil { errors.append(.invalidRRRate(number)) }
                 if line.rrQuality.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     errors.append(.emptyRRQuality(number))
                 }
             } else if isRRRate {
-                errors.append(.invalidStandardInvoiceRate(number))
+                // 7% jest też historyczną stawką obniżoną — korekta takiej
+                // faktury musi móc ją zachować (P_12 i P_13_2 ją dopuszczają).
+                if !(isCorrection && line.vatRate.fa3Code != nil) {
+                    errors.append(.invalidStandardInvoiceRate(number))
+                }
+            } else if line.ossRate == nil, line.vatRate.fa3Code == nil {
+                errors.append(line.vatRate == .outsideCountryUnspecified
+                    ? .ambiguousOutsideCountryRate(number)
+                    : .unrecognizedLineVATRate(number))
+            }
+        }
+        // Dokument bez pozycji generator zapisuje w całości jako 23%
+        // (P_13_1/P_14_1) — inna proporcja VAT oznaczałaby cichą zmianę stawki.
+        if draft.lines.isEmpty, !draft.isRR {
+            let expected = draft.netAmount * VATRate.standard.multiplier
+            let tolerance = max(0.02, abs(draft.netAmount) * 0.005)
+            if abs(draft.vatAmount - expected) > tolerance {
+                errors.append(.linesRequiredForVATRate)
+            }
+        }
+        // Podstawa zwolnienia (P_19A/P_19B/P_19C) — tylko przy pozycji „zw”.
+        if draft.hasExemptLines {
+            if let basis = draft.effectiveExemptionBasis {
+                if basis.text.count > VATExemptionBasis.maxLength {
+                    errors.append(.exemptionBasisTooLong)
+                }
+            } else {
+                errors.append(.missingExemptionBasis)
             }
         }
         // Walidacja załącznika FA(3) — ograniczenia z XSD.

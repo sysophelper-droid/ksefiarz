@@ -89,7 +89,7 @@ public extension ProformaDraft {
                 unit: line.unit,
                 quantity: line.quantity,
                 unitNetPrice: line.unitNetPrice,
-                vatRate: VATRate(rawValue: line.vatRate) ?? .standard,
+                vatRate: VATRate(stored: line.vatRate),
                 cnPkwiu: line.cnPkwiu
             )
         }

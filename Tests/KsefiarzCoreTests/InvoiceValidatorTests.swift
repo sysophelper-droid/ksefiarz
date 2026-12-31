@@ -211,7 +211,10 @@ struct InvoiceLineDraftTests {
         #expect(abs(draft.netAmount - 1800) < 0.001)
         #expect(abs(draft.vatAmount - 353) < 0.001)
         #expect(abs(draft.grossAmount - 2153) < 0.001)
-        // Szkic z pozycjami przechodzi pełną walidację.
-        #expect(InvoiceValidator.validate(draft).isEmpty)
+        // Pozycja „zw” wymaga podstawy zwolnienia; z nią szkic jest poprawny.
+        #expect(InvoiceValidator.validate(draft) == [.missingExemptionBasis])
+        var complete = draft
+        complete.exemptionBasis = VATExemptionBasis(text: "art. 43 ust. 1 pkt 29 ustawy o VAT")
+        #expect(InvoiceValidator.validate(complete).isEmpty)
     }
 }

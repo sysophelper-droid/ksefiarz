@@ -71,9 +71,9 @@ public struct VATUEResult: Sendable {
 /// - kontrahent UE rozpoznawany po prefiksie kraju w numerze VAT (buyerNIP
 ///   dla sprzedaży, sellerNIP dla zakupu); numery bez prefiksu = krajowe,
 ///   spoza UE = pomijane;
-/// - towar vs usługa z kodu pozycji (CN — same cyfry → towar; PKWiU
-///   z kropkami → usługa); pozycje sprzedaży muszą dodatkowo mieć stawkę 0%,
-///   a brak kodu jest pomijany jako nierozstrzygalny;
+/// - sprzedaż rozstrzyga kod stawki FA(3): „0 WDT” → towar, „np II” → usługa;
+///   zakupy i dawny zapis „0” — kod pozycji (CN — same cyfry → towar; PKWiU
+///   z kropkami → usługa), a brak kodu jest pomijany jako nierozstrzygalny;
 /// - kwoty w pełnych złotych (TKwotaC), sumowane per kontrahent.
 ///
 /// Świadome uproszczenia i wyłączenia (raportowane w `warnings`):
@@ -216,10 +216,11 @@ public enum VATUEGenerator {
     }
 
     /// Rozkłada wartość netto faktury (w PLN) na towary i usługi. Pozycje OSS
-    /// są pomijane (procedura OSS poza VAT-UE). Dla sprzedaży stawka 0% jest
-    /// koniecznym, choć niewystarczającym sygnałem WDT/usługi art. 28b;
-    /// pozycje z inną stawką oraz pozycje bez jednoznacznego CN/PKWiU są
-    /// pomijane, aby nie tworzyć fałszywych wpisów podatkowych.
+    /// są pomijane (procedura OSS poza VAT-UE). Dla sprzedaży rozstrzyga kod
+    /// stawki FA(3): „0 WDT” to dostawa towarów, a „np II” usługa z art. 100
+    /// ust. 1 pkt 4. Starszy zapis „0” (sprzed słownika FA(3)) nie rozróżniał
+    /// WDT od krajowego 0% — jak dotąd jest sygnałem wymagającym kodu CN/PKWiU.
+    /// Pozostałe stawki są pomijane, aby nie tworzyć fałszywych wpisów.
     static func splitNet(
         _ invoice: Invoice,
         requireZeroVAT: Bool,
@@ -237,17 +238,26 @@ public enum VATUEGenerator {
         var sawUnknown = false
         var sawOSS = false
         var sawNonZeroVAT = false
+        var sawLegacyZero = false
         for line in lines {
             if line.ossRate != nil {
                 sawOSS = true
                 continue
             }
-            if requireZeroVAT, line.vatRate != VATRate.zero.rawValue {
-                sawNonZeroVAT = true
-                continue
+            var kind = classify(line.cnPkwiu)
+            if requireZeroVAT {
+                switch VATRate(stored: line.vatRate) {
+                case .zeroIntraCommunity: kind = .goods
+                case .outsideCountryEUService: kind = .service
+                case .zero where line.vatRate != VATRate.zero.rawValue:
+                    sawLegacyZero = sawLegacyZero || kind != .unknown
+                default:
+                    sawNonZeroVAT = true
+                    continue
+                }
             }
             let net = JPKV7Generator.amountInPLN(line.netAmount, invoice: invoice, warnings: &warnings)
-            switch classify(line.cnPkwiu) {
+            switch kind {
             case .goods: goods += net
             case .service: services += net
             case .unknown:
@@ -266,7 +276,12 @@ public enum VATUEGenerator {
         }
         if sawNonZeroVAT {
             warnings.append(
-                "Faktura \(invoice.invoiceNumber): pozycja sprzedaży z polską stawką inną niż 0% nie potwierdza WDT ani usługi z art. 28b — pominięto."
+                "Faktura \(invoice.invoiceNumber): pozycja sprzedaży z krajową stawką 0% albo stawką inną niż 0% WDT i „np II” nie potwierdza WDT ani usługi z art. 100 ust. 1 pkt 4 — pominięto."
+            )
+        }
+        if sawLegacyZero {
+            warnings.append(
+                "Faktura \(invoice.invoiceNumber): dawny zapis stawki „0” zakwalifikowano po kodzie CN/PKWiU, a JPK_V7 ujmuje go jako krajowe 0% (K_13) — sprawdź, czy to WDT (K_21) lub usługa z art. 100 ust. 1 pkt 4 (K_11/K_12)."
             )
         }
         return (goods, services)

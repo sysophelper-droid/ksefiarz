@@ -248,7 +248,7 @@ Tests/KsefiarzCoreTests/          # Swift Testing — model, parser, usługa, kr
   uzupełnia numer KSeF oraz pobiera UPO. Status można też sprawdzić ręcznie
   w szczegółach, a listę filtrować według każdego stanu.
 - **Pełne dane faktur** — adresy stron, pozycje (FaWiersz) z jednostkami,
-  ilościami i stawkami VAT (23/8/5/0/zw), sumy per stawka (P_13_x/P_14_x),
+  ilościami i stawkami VAT, sumy per stawka (P_13_x/P_14_x),
   forma płatności, numer rachunku, termin i znacznik „Zaplacono”
   (faktury opłacone gotówką/kartą przy wystawieniu są automatycznie
   oznaczane jako opłacone). Generowany XML zawiera komplet elementów
@@ -346,8 +346,17 @@ Tests/KsefiarzCoreTests/          # Swift Testing — model, parser, usługa, kr
   Faktura z numerem KSeF jest zapisywana jako przyjęta, bez numeru — jako
   lokalna. Stary binarny format `.xls` nie jest obsługiwany: z Fakturowni użyj
   opcji „Eksport do CSV”, a plik Excela zapisz jako `.xlsx`.
-- **Uwagi na fakturze** — pole pod pozycjami na dowolny dopisek (np. podstawa
-  zwolnienia z VAT); trafia do XML (stopka faktury) i na wydruk PDF.
+- **Uwagi na fakturze** — pole pod pozycjami na dowolny dopisek (np. numer
+  zamówienia); trafia do XML (stopka faktury) i na wydruk PDF.
+- **Stawki VAT i zwolnienia** — pełny słownik stawek FA(3). Na nowych fakturach
+  wybierasz 23%, 8%, 5%, krajowe 0% albo „zw”; kody 0% WDT, 0% eksport, „oo”
+  i „np” są odczytywane z faktur i zostają zachowane przy edycji oraz korekcie.
+  Pozycja „zw” wymaga podania **podstawy zwolnienia** (przepis ustawy,
+  dyrektywy albo inna podstawa) — domyślną ustawisz raz w Ustawieniach → Firma.
+  Podstawa trafia do XML, na wydruk PDF (także dwujęzyczny), do korekt
+  i do JPK_FA. Wcześniej zapisane pozycje ze stawką 0% działają bez zmian jako
+  krajowe 0%. Lokalna faktura „zw” zapisana przed tą zmianą wymaga przed
+  wysyłką uzupełnienia podstawy.
 - **Schemat FA(3)** — wystawiane faktury są generowane w bieżącej schemie
   FA(3) (zweryfikowane end-to-end na środowisku testowym KSeF); parser
   czyta dokumenty FA(2), FA(3) i osobną strukturę FA_RR(1).
@@ -489,6 +498,10 @@ Tests/KsefiarzCoreTests/          # Swift Testing — model, parser, usługa, kr
   historyczne schemy (2). Pliki są zgodne z oficjalnymi XSD;
   arkusz pokazuje podsumowanie i listę pozycji do ręcznej weryfikacji
   (m.in. pozycje OSS rozliczane poza JPK, procedura marży, brak kursu).
+  Sprzedaż zwolniona, poza terytorium kraju, krajowe 0%, WDT i eksport mają
+  własne pola (K_10–K_13, K_21, K_22). Gdy przepisy nie wskazują pola dla danej
+  stawki (np. krajowe odwrotne obciążenie po stronie sprzedawcy), kwota nie jest
+  po cichu zaliczana do 23% — arkusz podaje ją do ręcznego ujęcia.
   Faktury **VAT RR** są zakupem nabywcy: po zapisaniu pełnej zapłaty w historii
   wpłat (albo przy dacie zapłaty z dokumentu), formie przelewu i rachunku
   rolnika generator ujmuje je w okresie zapłaty z `DokumentZakupu=VAT_RR`,
@@ -502,9 +515,9 @@ Tests/KsefiarzCoreTests/          # Swift Testing — model, parser, usługa, kr
   (WDT, część C), nabycia towarów (WNT, część D) i świadczenie usług UE
   (część E) na podstawie faktur. Kontrahent UE rozpoznawany po prefiksie
   kraju w numerze VAT (Grecja jako „EL”, Irlandia Płn. „XI” tylko dla
-  towarów; GB pomijane po Brexicie), towar vs usługa z kodu CN/PKWiU
-  pozycji, a sprzedaż dodatkowo po stawce 0%; dane niejednoznaczne są
-  pomijane z ostrzeżeniem. Kwoty w pełnych
+  towarów; GB pomijane po Brexicie). Sprzedaż kwalifikuje stawka „0% WDT”
+  (towar) albo „np II” (usługa), a zakupy i dawny zapis 0% — kod CN/PKWiU
+  pozycji; dane niejednoznaczne są pomijane z ostrzeżeniem. Kwoty w pełnych
   złotych sumowane per kontrahent. Plik zgodny z oficjalną XSD VAT-UE(5)
   (zweryfikowany xmllint); arkusz pokazuje zestawienia i ostrzeżenia
   (import usług i procedura OSS pozostają poza VAT-UE).
@@ -517,7 +530,8 @@ Tests/KsefiarzCoreTests/          # Swift Testing — model, parser, usługa, kr
   JPK_FA_RR). Zakres pliku wyznaczają daty wystawienia dopasowane do
   wezwania; kwoty pozostają w walucie faktury, a podatek przeliczony na
   złote trafia do pól P_14_xW. Historyczne stawki oraz oznaczenia `oo`/`np`
-  z zaimportowanych pozycji są mapowane do właściwych pól JPK_FA. Faktury
+  z zaimportowanych pozycji są mapowane do właściwych pól JPK_FA, a podstawa
+  zwolnienia do P_19A–P_19C. Faktury
   zaliczkowe i ich korekty prezentują pozycje w węźle Zamowienie,
   rozliczające (ROZ) wykazują numery faktur
   zaliczkowych, korekty wchodzą kwotami różnicy. Arkusz (menu „Ewidencje”)

@@ -396,7 +396,7 @@ struct DebtCollectionEngineTests {
 
         let data = try BackupService.makeBackup(invoices: [invoice], settings: [:])
         let decoded = try BackupService.decode(data)
-        #expect(decoded.version == 14)
+        #expect(decoded.version == BackupService.currentVersion)
         let restored = BackupService.makeInvoice(from: try #require(decoded.invoices.first))
         #expect(restored.collectionReminderAt == date("2026-07-08"))
         #expect(restored.collectionReminderCount == 2)

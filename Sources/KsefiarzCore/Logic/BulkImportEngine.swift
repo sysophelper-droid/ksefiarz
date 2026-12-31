@@ -727,8 +727,32 @@ public enum BulkImportEngine {
         }
         let resolvedNet = net ?? rounded(q * (price ?? 0))
         let resolvedPrice = price ?? rounded(resolvedNet / q)
-        let rate = normalizedVAT(value(.lineVATRate, row, mapping)) ?? VATRate.standard.rawValue
-        let multiplier = VATRate(rawValue: rate)?.multiplier ?? (Double(rate).map { $0 / 100 } ?? 0)
+        let rateText = value(.lineVATRate, row, mapping)
+        let rate: String
+        if rateText.isEmpty {
+            // Brak stawki w pliku: 23% przyjmujemy tylko wtedy, gdy nie
+            // przeczy temu podana kwota VAT.
+            let standardVAT = rounded(resolvedNet * VATRate.standard.multiplier)
+            if let vat, abs(vat - standardVAT) > max(0.02, abs(resolvedNet) * 0.005) {
+                rate = VATRate.unrecognized.rawValue
+                plan.issues.append(.init(
+                    row: rowNumber, severity: .warning,
+                    message: "Pozycja „\(name)” nie ma stawki VAT, a kwota VAT nie odpowiada 23% — stawka pozostanie nierozpoznana."
+                ))
+            } else {
+                rate = VATRate.standard.rawValue
+            }
+        } else {
+            // Stawkę spoza słownika (np. zagraniczną) zapisujemy bez zmian.
+            rate = normalizedVAT(rateText) ?? rateText
+            if VATRate.recognized(rate) == nil {
+                plan.issues.append(.init(
+                    row: rowNumber, severity: .warning,
+                    message: "Pozycja „\(name)”: stawka VAT „\(rateText)” spoza słownika — zapisano ją bez zmian."
+                ))
+            }
+        }
+        let multiplier = VATRate.recognized(rate)?.multiplier ?? (Double(rate).map { $0 / 100 } ?? 0)
         let resolvedVAT = vat ?? rounded(resolvedNet * multiplier)
         return ImportedInvoiceLine(
             name: name,
@@ -795,7 +819,7 @@ public enum BulkImportEngine {
     ) -> VATRate?? {
         let text = value(field, row, mapping)
         guard !text.isEmpty else { return .some(nil) }
-        guard let raw = normalizedVAT(text), let rate = VATRate(rawValue: raw) else {
+        guard let raw = normalizedVAT(text), let rate = VATRate.recognized(raw) else {
             plan.issues.append(.init(row: rowNumber, severity: .error, message: "Nieobsługiwana stawka w polu „\(field.label)”: \(text)."))
             return nil
         }
@@ -922,11 +946,14 @@ public enum BulkImportEngine {
         }
     }
 
+    /// Kod stawki ze słownika FA(3) albo sama liczba dla stawek spoza niego.
     private static func normalizedVAT(_ text: String) -> String? {
+        if let rate = VATRate.recognized(text) { return rate.rawValue }
         let normalized = normalizedHeader(text)
             .replacingOccurrences(of: "vat", with: "")
             .trimmingCharacters(in: .whitespaces)
-        if ["zw", "zwolniona", "exempt"].contains(normalized) { return VATRate.exempt.rawValue }
+        if let rate = VATRate.recognized(normalized) { return rate.rawValue }
+        if ["zwolniona", "zwolnione", "exempt"].contains(normalized) { return VATRate.exempt.rawValue }
         guard let number = parsedOptionalNumber(normalized) ?? nil else { return nil }
         return number.rounded() == number ? String(Int(number)) : String(number)
     }

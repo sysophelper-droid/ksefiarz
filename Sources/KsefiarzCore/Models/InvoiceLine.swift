@@ -17,6 +17,7 @@ public final class InvoiceLine {
     /// Wartość netto pozycji (P_11).
     public var netAmount: Double
     /// Stawka VAT (P_12) albo zryczałtowanego zwrotu podatku VAT RR (P_9).
+    /// Odczyt przez `VATRate(stored:)` — starsze rekordy mają „0” zamiast „0 KR”.
     public var vatRate: String
     /// Kwota VAT pozycji (wyliczana ze stawki — nie występuje wprost w XML).
     public var vatAmount: Double
@@ -66,41 +67,6 @@ public final class InvoiceLine {
         self.procedure = procedure
         self.ossRate = ossRate
         self.rrQuality = rrQuality
-    }
-}
-
-// MARK: - Stawki VAT
-
-/// Stawki VAT obsługiwane w uproszczonej schemie FA(2).
-public enum VATRate: String, CaseIterable, Identifiable, Sendable {
-    case standard = "23"
-    case reducedFirst = "8"
-    case reducedSecond = "5"
-    /// Stawki zryczałtowanego zwrotu podatku dopuszczone przez FA_RR(1).
-    case rr = "7"
-    case rrHistorical = "6.5"
-    case zero = "0"
-    case exempt = "zw"
-
-    public var id: String { rawValue }
-
-    public var displayName: String {
-        switch self {
-        case .exempt: return "zw."
-        default: return "\(rawValue)%"
-        }
-    }
-
-    /// Mnożnik do wyliczenia kwoty VAT (zw. i 0% → 0).
-    public var multiplier: Double {
-        switch self {
-        case .standard: return 0.23
-        case .reducedFirst: return 0.08
-        case .reducedSecond: return 0.05
-        case .rr: return 0.07
-        case .rrHistorical: return 0.065
-        case .zero, .exempt: return 0
-        }
     }
 }
 

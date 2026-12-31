@@ -102,7 +102,7 @@ public struct VATUEExportView: View {
 
             Divider()
             HStack {
-                Text("Plik zweryfikuj przed wysyłką (bramka e-Deklaracje). Eksport tworzy kandydatów na podstawie numeru VAT UE, kodu CN/PKWiU i — dla sprzedaży — stawki 0%. Potwierdź warunki WDT/WNT lub art. 28b; import usług i OSS pozostają poza VAT-UE.")
+                Text("Plik zweryfikuj przed wysyłką (bramka e-Deklaracje). Eksport tworzy kandydatów na podstawie numeru VAT UE, a dla sprzedaży stawki „0% WDT” lub „np II” (dawny zapis 0% i zakupy — kodu CN/PKWiU). Potwierdź warunki WDT/WNT lub art. 28b; import usług i OSS pozostają poza VAT-UE.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Spacer()

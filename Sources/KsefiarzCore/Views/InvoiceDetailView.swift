@@ -345,11 +345,21 @@ public struct InvoiceDetailView: View {
                                 Text(line.netAmount, format: .currency(code: invoice.currency)).monospacedDigit()
                                 // Pozycja OSS pokazuje stawkę państwa konsumpcji.
                                 Text(line.ossRate.map { "OSS \(FA2Format.percent($0))%" }
-                                    ?? VATRate(rawValue: line.vatRate)?.displayName
-                                    ?? line.vatRate)
+                                    ?? VATRate.displayName(stored: line.vatRate))
                             }
                             .font(.callout)
                         }
+                    }
+                }
+            }
+
+            if invoice.hasExemptLines {
+                Section("Zwolnienie z VAT") {
+                    if let basis = invoice.documentExemptionBasis {
+                        LabeledContent(basis.kind.displayName, value: basis.normalizedText)
+                    } else {
+                        Text("Dokument nie zawiera podstawy zwolnienia (P_19A–P_19C).")
+                            .foregroundStyle(.secondary)
                     }
                 }
             }

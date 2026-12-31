@@ -14,7 +14,9 @@ prawdziwa kryptografia).
 ```
 Sources/KsefiarzApp/InvoiceApp.swift   # @main, ModelContainer, AppDelegate (ikona, migracja defaults)
 Sources/KsefiarzCore/
-  Models/      Invoice (@Model) + InvoiceLine + PaymentRecord (relacje; wpłaty
+  Models/      VATRate (słownik stawek FA(3) + RR/FA(2); jedyny sposób odczytu
+               zapisanej stawki) i VATExemptionBasis (P_19A/B/C),
+               Invoice (@Model) + InvoiceLine + PaymentRecord (relacje; wpłaty
                przypisywać PO context.insert jak pozycje), InvoiceDraft
                (+ init(from: Invoice)), ManualPurchaseDraft (zakupy spoza
                KSeF: walidacja + makeInvoice/apply; Invoice.isManualPurchase
@@ -322,7 +324,10 @@ Scripts/build-app.sh                   # składanie bundla .app
   oraz dopiski walut (`zł`, `PLN`, `EUR`, `USD`), a cena brutto jest przeliczana
   na netto według VAT. Typ dokumentu jest normalizowany do słownika
   `Invoice.documentTypeRaw` (np. „Faktura zaliczkowa” → `ZAL`); wartość
-  nieznana daje ostrzeżenie i kod `VAT`.
+  nieznana daje ostrzeżenie i kod `VAT`. Stawka pozycji jest sprowadzana do
+  kodów FA(3) (`0` → `0 KR`); wartość spoza słownika zostaje zapisana bez zmian
+  z ostrzeżeniem, a brak stawki oznacza 23% tylko wtedy, gdy nie przeczy temu
+  kwota VAT.
 - Plan jest czystym typem wartościowym. Błędny wiersz tworzy diagnostykę
   z numerem i nie usuwa poprawnych wierszy; brak mapowania pola wymaganego
   blokuje cały import. Powtarzane wiersze faktury są grupowane i tworzą jej
@@ -482,6 +487,10 @@ Scripts/build-app.sh                   # składanie bundla .app
   dostaje po zapisie jawne ostrzeżenie. Tak samo raportowany jest brak pozycji
   (wtedy pozostaje nagłówek i syntetyczne podsumowanie VAT). Eksport niczego
   nie zmienia w modelach i należy importować najpierw do bufora księgowości.
+- `KOD_VAT` ma w specyfikacji słownik 0, 3, 5, 7, 8, 12, 17, 22, 23, NP, ZW.
+  Wszystkie rodzaje 0% są zapisywane jako `0`, a „np I/II” i „oo” jako `NP`;
+  dla WDT, eksportu, „np II” i „oo” eksport ostrzega, że rejestr trzeba
+  sprawdzić po imporcie.
 - Specyfikacja źródłowa: [WAPRO — struktura XML](https://wapro.pl/dokumentacja-erp/desktop/docs/finanse-i-ksiegowosc/informacje-uzupelniajace/kh-99.010-specyfikacja-pliku-XML/)
   oraz [WAPRO Kaper — import dokumentów](https://wapro.pl/dokumentacja-erp/desktop/docs/ksiega-podatkowa/narzedzia-i-moduly/kp-90.20.005-import-dokumentow/).
   Wersja HTML ma literówkę `DBIORCA`; oficjalny PDF specyfikacji
@@ -956,7 +965,47 @@ P_18A: 1=MPP/2=brak), RodzajFaktury (VAT/KOR/ZAL/ROZ), [korekta:
 PrzyczynaKorekty?, TypKorekty, DaneFaKorygowanej], FakturaZaliczkowa* (ROZ),
 FaWiersz*, Platnosc. Podmiot1 wymaga Adres; **Podmiot2 wymaga JST i GV**
 (dla zwykłych faktur oba = 2) — to nowość FA(3), wykryta na żywym API.
-Stawki → pola: 23→P_13_1, 8→P_13_2, 5→P_13_3, 0→P_13_6_1, zw→P_13_7.
+
+**Stawki** (`Models/VATRate.swift`). `P_12` przyjmuje wyłącznie słownik
+`TStawkaPodatku` (`VATRate.fa3Code`); sumy:
+
+| Kod P_12 | Pole sumy | Uwagi |
+|---|---|---|
+| 23, 22 | P_13_1/P_14_1 | |
+| 8, 7 | P_13_2/P_14_2 | 7% na zwykłej fakturze tylko w korekcie (poza tym to stawka RR) |
+| 5 | P_13_3/P_14_3 | |
+| 4, 3 | P_13_4/P_14_4 | ryczałt taksówek (art. 114) |
+| 0 KR / 0 WDT / 0 EX | P_13_6_1 / _2 / _3 | |
+| zw | P_13_7 | wymaga podstawy zwolnienia |
+| np I / np II | P_13_8 / P_13_9 | np II = art. 100 ust. 1 pkt 4 |
+| oo | P_13_10 | |
+
+- Zapisany tekst stawki (baza, kopie, szablony, import) czytaj **wyłącznie**
+  przez `VATRate(stored:)`/`VATRate.recognized(_:)`. Dawne „0” oznacza krajowe
+  0% („0 KR”) i jest tłumaczone przy odczycie — istniejących rekordów nie
+  przepisujemy. Nieznany tekst daje `.unrecognized` (mnożnik 0, blokada
+  w walidatorze), nigdy 23%.
+- FA(2) miała jedno „0” i jedno „np”; parser rozpoznaje rodzaj po jedynym
+  wypełnionym polu P_13_6_x / P_13_8–P_13_9, a przy niejednoznaczności
+  zostawia „0 KR” albo „np” (to drugie walidator każe doprecyzować).
+- **P_18 = 1** przy „oo” oraz „np II” (z definicji art. 100 ust. 1 pkt 4
+  podatek płaci usługobiorca). Dla „np I” adnotacja nie wynika ze stawki —
+  aplikacja jej nie ustawia.
+- **Zwolnienie**: pozycja „zw” → `P_19=1` i dokładnie jedno z P_19A (ustawa) /
+  P_19B (dyrektywa) / P_19C (inna), bez niej `P_19N=1`. Podstawę podaje
+  użytkownik (`InvoiceDraft.exemptionBasis`, domyślna z Ustawień); jej brak
+  albo >256 znaków blokuje wystawienie. `Invoice.documentExemptionBasis`
+  czyta ją także z zachowanego XML faktur pobranych przed dodaniem pola.
+- Formularze proponują tylko 23/8/5/0 KR/zw (nabywcy z polskim NIP). Inne kody
+  pojawiają się, gdy edytowany lub korygowany dokument już je ma
+  (`VATRate.choices`).
+- Faktura bez pozycji jest zapisywana w całości jako 23%, więc walidator
+  blokuje ją, gdy kwota VAT na to nie wskazuje.
+- Zgodność sprawdzają `VATRateSchemaTests` (xmllint), włączane ścieżkami do
+  XSD: `KSEF_XSD_FA3`, `KSEF_XSD_V7M`, `KSEF_XSD_V7K`, `KSEF_XSD_V7M2`,
+  `KSEF_XSD_V7K2`, `KSEF_XSD_JPKFA` (importy przestawione na kopie lokalne).
+  Ostatnie przejście wszystkich sześciu: 31.12.2026.
+
 OSS (dział XII rozdz. 6a): pozycja z `ossRate` dostaje P_12_XII (TProcentowy,
 do 6 miejsc) ZAMIAST P_12, a jej sumy idą do sekwencji P_13_5+P_14_5
 (między blokiem taksówek P_13_4 a P_13_6_1); pozycje OSS nie wchodzą do sum
@@ -1091,6 +1140,29 @@ flaga `hasDeclaration`). Warianty (2) i (3) zweryfikowane oficjalnymi XSD
 (xmllint, 12.07.2026). Uproszczenia jak w V7M (OSS poza JPK, zwykłe zakupy
 jako pozostałe nabycia, okres po dacie sprzedaży/wystawienia).
 
+**Stawki → pola** (`salesBuckets`, wspólne z prognozą `TaxCalendarEngine`;
+broszura MF, tab. 8 i 16):
+
+| Stawka | Ewidencja | Deklaracja |
+|---|---|---|
+| zw | K_10 | P_10 |
+| np I | K_11 | P_11 |
+| np II | K_11 **i** K_12 | P_11 i P_12 |
+| 0 KR (także dawne „0”) | K_13 | P_13 |
+| 5 | K_15/K_16 | P_15/P_16 |
+| 8, 7 | K_17/K_18 | P_17/P_18 |
+| 23, 22 | K_19/K_20 | P_19/P_20 |
+| 0 WDT | K_21 | P_21 |
+| 0 EX | K_22 | P_22 |
+
+K_12/P_12 to kwota „w tym”, więc `P_37` i `salesNetTotal` jej nie doliczają.
+Przypadki bez pola w broszurze i schemacie **nie są ujmowane w kwotach**, a
+ostrzeżenie podaje netto i VAT do ręcznego ujęcia: krajowe „oo” po stronie
+sprzedawcy (K_31/K_32 dotyczą nabywcy; § 11b rozporządzenia o JPK_VAT odsyła
+do tych samych pól), ryczałt taksówek 4%/3% (skrócona deklaracja, art. 114
+ust. 3), 6,5% na sprzedaży i stawka nierozpoznana. Ogólne „np” z FA(2) trafia
+do K_11 z prośbą o sprawdzenie K_12. K_14 (art. 129) nie jest modelowane.
+
 ### VAT RR po stronie nabywcy (art. 116)
 
 `JPKV7VATRRPolicy` jest osobną specyfikacją podatkową dla dokumentów
@@ -1129,8 +1201,10 @@ Stary słownik XSD nadal technicznie zawiera GB, ale generator pomija Wielką
 Brytanię po Brexicie. Numer VAT bez prefiksu kraju (TNrVatUE, 1–12 znaków).
 Kwalifikacja z faktury: kontrahent UE po prefiksie kraju (buyerNIP sprzedaż /
 sellerNIP zakup; same cyfry = krajowy, GR→EL); towar vs usługa po kodzie
-pozycji (CN=towar, PKWiU z kropkami=usługa), a dla sprzedaży dodatkowo po
-stawce 0%. Brak kodu i sprzedaż z inną stawką są pomijane z ostrzeżeniem;
+pozycji (CN=towar, PKWiU z kropkami=usługa). Dla sprzedaży rozstrzyga kod
+stawki: „0 WDT”=towar, „np II”=usługa; dawny zapis „0” (nie rozróżniał WDT)
+nadal wymaga kodu CN/PKWiU i daje ostrzeżenie o rozbieżności z K_13.
+Brak kodu i sprzedaż z inną stawką są pomijane z ostrzeżeniem;
 kwoty per kontrahent, zaokrąglenie do złotych. **Import usług** (zakup usług
 z UE) i **procedura OSS** świadomie POZA VAT-UE (tylko JPK_V7 / procedura
 unijna). Wygenerowany dokument (WDT+WNT+usługi, EL, XI) zweryfikowany
@@ -1175,14 +1249,16 @@ nabywca UE) zweryfikowany oficjalną XSD (xmllint, 14.07.2026).
   suma P_11) są sumami nominalnymi — przy wielu walutach ostrzeżenie.
 - **Mapowanie stawek** (pyt. 6 i 9): 23/22→P_13_1/P_14_1, 8/7→P_13_2/P_14_2,
   5→P_13_3/P_14_3, 4/3 oraz odwrotne obciążenie (`oo`)→P_13_4/P_14_4,
-  transakcje poza terytorium kraju (`np`)→P_13_5, **eksport towarów
-  i WDT→P_13_6** (stawka 0), zw→P_13_7
-  (+P_19=true; aplikacja nie przechowuje podstawy zwolnienia — P_19A–C
-  puste z ostrzeżeniem), OSS→P_13_5+P_14_5 z **P_12_XII** w wierszu
-  (pyt. 16; pole przyjmuje dowolną stawkę państwa konsumpcji). `oo` i `np`
-  mogą pochodzić z zaimportowanych pozycji; `oo` ustawia także P_18=true.
-  P_12 w wierszu to enum (23|22|8|7|5|4|3|0|zw|oo|np) — stawka spoza
-  słownika (np. historyczna RR 6,5%) pomija pole z ostrzeżeniem.
+  transakcje poza terytorium kraju (`np I`, `np II`, `np`)→P_13_5, **krajowe
+  0%, eksport towarów i WDT→P_13_6**, zw→P_13_7 (+P_19=true i podstawa
+  zwolnienia z faktury w P_19A, P_19B albo P_19C; brak podstawy =
+  ostrzeżenie), OSS→P_13_5+P_14_5 z **P_12_XII** w wierszu
+  (pyt. 16; pole przyjmuje dowolną stawkę państwa konsumpcji). `oo`
+  i `np II` ustawiają także P_18=true.
+  P_12 w wierszu to uboższy enum niż w FA(3) (23|22|8|7|5|4|3|0|zw|oo|np) —
+  kody zawęża `VATRate.jpkFACode`. Stawka spoza słownika (6,5% albo
+  nierozpoznana) pomija P_12 i **nie trafia do żadnej sumy P_13_x**;
+  ostrzeżenie podaje kwoty.
 - **Rodzaje dokumentów**: RodzajFaktury ∈ {VAT, KOREKTA, ZAL}.
   ROZ i UPR → "VAT" (pyt. 12; rozliczająca z `NrFaZaliczkowej` — numery
   KSeF poprzednich zaliczkowych, limit 256 znaków z obcięciem
@@ -1317,6 +1393,8 @@ nabywca UE) zweryfikowany oficjalną XSD (xmllint, 14.07.2026).
   (+ sufiks środowiska) — JSON z certyfikatem DER i kluczem prywatnym
   (`KSeFCertificateStore.account(type:environmentRaw:)`).
 - Kopia zapasowa/eksporty: pliki wybierane przez użytkownika (bez tokenu).
+  Bieżący format to wersja 15 (podstawa zwolnienia z VAT na fakturze
+  i w ustawieniach); starsze wersje są nadal odczytywane.
 
 Podgląd bazy (tylko odczyt):
 `sqlite3 -readonly ~/Library/Application\ Support/Ksefiarz/Ksefiarz.store`.

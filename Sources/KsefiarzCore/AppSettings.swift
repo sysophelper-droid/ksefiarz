@@ -28,6 +28,10 @@ public enum AppSettingsKeys {
     public static let vatSettlementCycle = "ksef.vatSettlementCycle"
     /// Czy firma jest czynnym podatnikiem VAT (terminy JPK/VAT i prognoza).
     public static let isActiveVATPayer = "ksef.isActiveVATPayer"
+    /// Domyślna podstawa zwolnienia z VAT podstawiana na fakturach z pozycją
+    /// „zw”: rodzaj (rawValue `VATExemptionBasis.Kind`) i treść przepisu.
+    public static let exemptionBasisKind = "invoice.exemptionBasis.kind"
+    public static let exemptionBasisText = "invoice.exemptionBasis.text"
     /// Czy wydruki własnych faktur mają używać brandingu firmy.
     public static let pdfBrandingEnabled = "pdf.branding.enabled"
     /// Logo firmy jako znormalizowany PNG zakodowany Base64.

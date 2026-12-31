@@ -116,7 +116,7 @@ public struct ProformaDetailView: View {
                                 Text("\(FA2Format.quantity(line.quantity)) \(line.unit)")
                                 Text(line.unitNetPrice, format: .currency(code: proforma.currency)).monospacedDigit()
                                 Text(line.netAmount, format: .currency(code: proforma.currency)).monospacedDigit()
-                                Text(VATRate(rawValue: line.vatRate)?.displayName ?? line.vatRate)
+                                Text(VATRate.displayName(stored: line.vatRate))
                             }
                             .font(.callout)
                         }

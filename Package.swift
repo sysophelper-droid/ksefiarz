@@ -30,6 +30,9 @@ let package = Package(
         .testTarget(
             name: "KsefiarzCoreTests",
             dependencies: ["KsefiarzCore"],
+            resources: [
+                .copy("Fixtures") // baza i kopia zapisane przez starsze wersje
+            ],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
     ]

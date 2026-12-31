@@ -19,6 +19,24 @@ public struct InvoicePDFLabels: Sendable {
     }
 }
 
+/// Adnotacje podatkowe wydruku wynikające ze stawek pozycji
+/// (art. 106e ust. 1 pkt 18 i 19 ustawy o VAT).
+public enum InvoicePDFTaxNotes {
+
+    /// Teksty adnotacji. Proforma nie jest fakturą VAT, więc ich nie ma.
+    public static func notes(for invoice: Invoice, labels: InvoicePDFLabels) -> [String] {
+        guard invoice.documentTypeRaw != "PRO", !invoice.isRR else { return [] }
+        var notes: [String] = []
+        if invoice.hasExemptLines, let basis = invoice.documentExemptionBasis {
+            notes.append("\(labels.text("Podstawa zwolnienia z VAT", "VAT exemption basis")): \(basis.normalizedText)")
+        }
+        if invoice.hasReverseChargeLines {
+            notes.append(labels.text("Odwrotne obciążenie", "Reverse charge"))
+        }
+        return notes
+    }
+}
+
 /// Generator dokumentu PDF z fakturą — renderuje klasyczny układ faktury
 /// (strony, pozycje, podsumowanie, dane płatności) do stron A4.
 /// Długie faktury są dzielone na wiele stron: pierwsza zawiera nagłówek
@@ -430,6 +448,13 @@ struct InvoicePrintPageView: View {
             .font(.system(size: 9))
             .foregroundStyle(.secondary)
 
+        // Adnotacje podatkowe: podstawa zwolnienia i odwrotne obciążenie.
+        ForEach(InvoicePDFTaxNotes.notes(for: invoice, labels: labels), id: \.self) { note in
+            Text(note)
+                .font(.system(size: 9))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+
         // Uwagi (stopka faktury) — dopisek użytkownika.
         if !invoice.notes.isEmpty {
             VStack(alignment: .leading, spacing: 3) {
@@ -549,7 +574,9 @@ struct InvoicePrintPageView: View {
                         Text(line.unit)
                         Text(FA2Format.amount(line.unitNetPrice))
                         Text(FA2Format.amount(line.netAmount))
-                        Text(VATRate(rawValue: line.vatRate)?.displayName ?? line.vatRate)
+                        // Pozycja OSS ma stawkę państwa konsumpcji zamiast polskiej.
+                        Text(line.ossRate.map { "OSS \(FA2Format.percent($0))%" }
+                            ?? VATRate.displayName(stored: line.vatRate))
                     }
                     .font(.system(size: 9))
                 }

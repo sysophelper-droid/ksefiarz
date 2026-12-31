@@ -19,6 +19,8 @@ public struct SettingsView: View {
     @AppStorage(AppSettingsKeys.incomeTaxSettlementCycle) private var incomeTaxSettlementCycleRaw = TaxSettlementCycle.monthly.rawValue
     @AppStorage(AppSettingsKeys.vatSettlementCycle) private var vatSettlementCycleRaw = TaxSettlementCycle.monthly.rawValue
     @AppStorage(AppSettingsKeys.isActiveVATPayer) private var isActiveVATPayer = true
+    @AppStorage(AppSettingsKeys.exemptionBasisKind) private var exemptionBasisKindRaw = VATExemptionBasis.Kind.act.rawValue
+    @AppStorage(AppSettingsKeys.exemptionBasisText) private var exemptionBasisText = ""
     @AppStorage(AppSettingsKeys.pdfBrandingEnabled) private var pdfBrandingEnabled = false
     @AppStorage(AppSettingsKeys.pdfBrandingLogo) private var pdfBrandingLogo = ""
     @AppStorage(AppSettingsKeys.pdfBrandingPrimaryColor) private var pdfBrandingPrimaryColor = InvoicePDFBranding.defaultPrimaryHex
@@ -125,6 +127,7 @@ public struct SettingsView: View {
         ("Cykl rozliczenia PIT", .company),
         ("Czynny podatnik VAT", .company),
         ("Cykl rozliczenia VAT", .company),
+        ("Podstawa zwolnienia z VAT (domyślna)", .company),
         ("Branding PDF", .company), ("Logo na PDF", .company),
         ("Kolory PDF", .company), ("Stopka PDF", .company),
         ("Kod QR płatności (2D ZBP)", .company),
@@ -363,10 +366,22 @@ public struct SettingsView: View {
                     }
                     .listRowBackground(highlight("Cykl rozliczenia VAT"))
                 }
+                Picker("Domyślna podstawa zwolnienia", selection: $exemptionBasisKindRaw) {
+                    ForEach(VATExemptionBasis.Kind.allCases) { kind in
+                        Text(kind.displayName).tag(kind.rawValue)
+                    }
+                }
+                .listRowBackground(highlight("Podstawa zwolnienia z VAT (domyślna)"))
+                TextField(
+                    "Treść podstawy",
+                    text: $exemptionBasisText,
+                    prompt: Text((VATExemptionBasis.Kind(rawValue: exemptionBasisKindRaw) ?? .act).example)
+                )
+                .listRowBackground(highlight("Podstawa zwolnienia z VAT (domyślna)"))
             } header: {
                 Text("VAT")
             } footer: {
-                Text("JPK_V7 jest zawsze miesięczny, także przy kwartalnym rozliczeniu VAT. Podatnik zwolniony z VAT wyłącza terminy JPK/VAT oraz prognozę VAT na Kokpicie.")
+                Text("JPK_V7 jest zawsze miesięczny, także przy kwartalnym rozliczeniu VAT. Podatnik zwolniony z VAT wyłącza terminy JPK/VAT oraz prognozę VAT na Kokpicie. Podstawa zwolnienia jest podstawiana na fakturach z pozycją „zw” i można ją zmienić na każdym dokumencie; puste pole oznacza, że wpiszesz ją przy wystawianiu.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

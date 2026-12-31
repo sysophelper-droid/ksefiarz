@@ -210,7 +210,10 @@ private struct PriceRow: View {
             Text("netto")
                 .foregroundStyle(.secondary)
             Picker("", selection: $rate) {
-                ForEach(VATRate.allCases) { rate in
+                // Słownik obejmuje też produkty rolne (zwrot VAT RR).
+                ForEach(VATRate.choices(
+                    base: VATRate.issuable + VATRate.flatRateRefunds, current: rate
+                )) { rate in
                     Text(rate.displayName).tag(rate)
                 }
             }
