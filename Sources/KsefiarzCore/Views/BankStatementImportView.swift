@@ -70,7 +70,7 @@ struct BankStatementImportView: View {
             // dopasowania po samej kwocie wymagają świadomego kliknięcia.
             approved = Set(
                 proposals
-                    .filter { $0.confidence == .invoiceNumber }
+                    .filter { $0.confidence.isPreselected }
                     .map(\.id)
             )
         }
@@ -120,7 +120,7 @@ struct BankStatementImportView: View {
                         .font(.callout.weight(.medium))
                     Text("saldo: \(invoice.outstandingAmount, format: .currency(code: invoice.currency)) · \(proposal.confidence.displayName)")
                         .font(.caption)
-                        .foregroundStyle(proposal.confidence == .invoiceNumber ? .green : .orange)
+                        .foregroundStyle(proposal.confidence.isPreselected ? .green : .orange)
                 } else {
                     Text("bez dopasowania")
                         .font(.callout)

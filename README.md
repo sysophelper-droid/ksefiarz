@@ -230,8 +230,11 @@ Tests/KsefiarzCoreTests/          # Swift Testing — model, parser, usługa, kr
   „CERTYFIKAT” podpisany certyfikatem KSeF typu 2 (RSASSA-PSS/ECDSA).
 - **Kod QR płatności (standard 2D ZBP)** — na własnych fakturach sprzedaży
   drukowany jest kod „Zapłać (QR)” zgodny z Rekomendacją Związku Banków
-  Polskich: odbiorca skanuje go aplikacją banku, a rachunek, kwota i tytuł
-  uzupełniają się automatycznie. Kod pojawia się tylko dla faktur w PLN
+  Polskich. Po zeskanowaniu aplikacja banku uzupełnia rachunek i kwotę,
+  a w tytule wpisuje numer własny faktury (do 32 znaków). **Numer KSeF**
+  ma 35 znaków, dlatego na fakturach z KSeF drukujemy go obok kodu
+  w PDF (PL lub PL/EN). Wpisz go w tytule przed zatwierdzeniem przelewu.
+  Kod pojawia się tylko dla faktur w PLN
   z podanym rachunkiem i niezerowym saldem (kwota = pozostałe do zapłaty;
   faktura opłacona kodu nie dostaje). Przełącznik w Ustawieniach → Firma
   („Drukuj kod QR płatności na fakturach”, domyślnie włączony); niezależny
@@ -618,21 +621,29 @@ Tests/KsefiarzCoreTests/          # Swift Testing — model, parser, usługa, kr
   zleceniodawcy, datę i kodowanie (UTF-8, Windows-1250 lub ISO-8859-2),
   pokazuje pominięte dokumenty i kontroluje NRB wraz z sumą kontrolną.
   Eksport obejmuje wyłącznie widoczne, nieopłacone zakupy w PLN z poprawnym
-  rachunkiem sprzedawcy; kwotą jest pozostałe saldo. MPP tworzy komunikat
-  `/VAT/…/IDC/…/INV/…` (kod `53`), z edytowalną kwotą VAT — przy płatności
-  częściowej aplikacja podpowiada ją proporcjonalnie. Dla zgodności z bankami
-  jedna paczka ma maksymalnie 50 dyspozycji. Plik zawsze trzeba sprawdzić
-  i autoryzować w banku; samo zapisanie **nie oznacza faktur jako opłaconych**.
+  rachunkiem sprzedawcy. Kwotą jest pozostałe saldo. Pełny numer KSeF
+  zajmuje pierwszy wiersz tytułu, a numer własny faktury trafia do kolejnych
+  wierszy, jeżeli mieści się w całości. W MPP numer KSeF wypełnia pole
+  `/INV/`. Przy braku numeru KSeF aplikacja używa numeru własnego. Podgląd
+  pokazuje te dane. Dla krajowych zakupów z datą przelewu od **1.01.2027**
+  ostrzega o braku numeru KSeF i nadal pozwala zapisać plik.
+  W komunikacie MPP `/VAT/…/IDC/…/INV/…` (kod `53`) możesz zmienić kwotę VAT.
+  Przy płatności częściowej aplikacja podpowiada ją proporcjonalnie do salda.
+  Paczka mieści maksymalnie 50 dyspozycji. Przed autoryzacją w banku
+  sprawdź zaimportowane przelewy, zwłaszcza zawartość pola `/INV/`.
+  Samo zapisanie pliku **nie oznacza faktur jako opłaconych**.
 - **Ewidencja płatności** — historia wpłat na każdej fakturze: płatności
   częściowe, saldo pozostałe do zapłaty, znacznik „Częściowo” na listach.
   Pełne pokrycie kwoty brutto oznacza fakturę jako opłaconą automatycznie;
   ręczne decyzje pozostają nadrzędne. **Import wyciągu bankowego (MT940)**
   — standardowy format eksportu polskich banków (obsługa kodowań
-  Windows-1250/Latin-2) — z automatycznymi propozycjami dopasowania:
-  po numerze faktury w tytule przelewu (zaznaczane od razu) albo po zgodnej
-  kwocie salda (do świadomego potwierdzenia); wpływy trafiają na faktury
-  sprzedażowe, wypływy na zakupowe, a księgowanie następuje wyłącznie po
-  zatwierdzeniu. Historia wpłat wchodzi w skład kopii zapasowej.
+  Windows-1250/Latin-2). Aplikacja najpierw szuka numeru KSeF, także
+  rozdzielonego spacjami lub podpolami wyciągu, a potem numeru własnego
+  w pozostałej części opisu. Takie propozycje są wstępnie zaznaczone.
+  Dopasowanie po samym saldzie wymaga zaznaczenia. Przelewy z identyfikatorem
+  zbiorczym lub kilkoma numerami KSeF rozliczasz ręcznie. Wpływy trafiają
+  na faktury sprzedażowe, wypływy na zakupowe. Księgowanie następuje dopiero
+  po zatwierdzeniu. Historia wpłat wchodzi w skład kopii zapasowej.
 - **Płatności** — oznaczanie „Opłacona / Do opłacenia” gestem (swipe w prawo),
   z menu kontekstowego i z widoku szczegółów; znaczniki: zielony (opłacona),
   pomarańczowy (do opłacenia), czerwony (zaległa); dane do przelewu

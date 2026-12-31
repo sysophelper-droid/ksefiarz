@@ -58,9 +58,9 @@ public enum MT940Parser {
             } else if line.hasPrefix(":86:") {
                 inDescription = pendingEntry != nil
                 pendingDescription = String(line.dropFirst(4))
-            } else if line.hasPrefix(":") || line.hasPrefix("-") || line.hasPrefix("{") {
+            } else if line.hasPrefix(":") || line == "-" || line.hasPrefix("-}") || line.hasPrefix("{") {
                 // Kolejne pole SWIFT / koniec bloku — zamyka opis operacji;
-                // pola między :61: a :86: (np. salda pośrednie) są pomijane.
+                // myślnik z dalszą treścią może zaczynać kolejny człon numeru KSeF.
                 if inDescription { flush() }
             } else if inDescription {
                 // Kontynuacja wielolinijkowego pola :86:.
@@ -121,14 +121,18 @@ public enum MT940Parser {
         let flattened = description
             .replacingOccurrences(of: "\n", with: "")
             .replacingOccurrences(of: "\r", with: "")
-        guard flattened.contains("~") else {
+        // Warianty z innym separatorem rozpoznajemy tylko od początku
+        // opisu, żeby np. pytajnik w zwykłym tytule nie stał się podziałem.
+        let separator = flattened.prefixMatch(of: #/(?:[0-9]{3})?([?<])(?:00|20)/#)
+            .map { String($0.1) } ?? "~"
+        guard flattened.contains(separator) else {
             let plain = flattened.trimmingCharacters(in: .whitespaces)
             return (plain, "")
         }
 
         var fields: [String: String] = [:]
-        // Segmenty zaczynają się od ~ i dwucyfrowego kodu.
-        let parts = flattened.components(separatedBy: "~").dropFirst()
+        // Segmenty zaczynają się od separatora i dwucyfrowego kodu.
+        let parts = flattened.components(separatedBy: separator).dropFirst()
         for part in parts where part.count >= 2 {
             let code = String(part.prefix(2))
             let value = String(part.dropFirst(2))

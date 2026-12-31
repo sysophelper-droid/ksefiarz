@@ -456,6 +456,12 @@ Scripts/build-app.sh                   # składanie bundla .app
   (domyślnie włączony, w kopii zapasowej) steruje tylko kodem płatności;
   odczyt obsługuje zarówno natywny `Bool`, jak i tekstowe `"0"`/`"1"`
   odtwarzane przez istniejący format kopii.
+- Tytuł QR zachowuje numer własny faktury. Numer KSeF ma 35 znaków,
+  więc w 32-znakowym polu ZBP się nie mieści. Jeżeli metadane zastąpiły
+  brakujący numer własny numerem KSeF, `PaymentQRCode` pomija kod płatności,
+  aby nie tworzyć urwanego identyfikatora. Przy kodzie płatności i niepustym
+  `ksefId` na ostatniej stronie PDF pojawia się pełny numer z instrukcją
+  wpisania go w tytule (PL lub PL/EN), także bez XML do wygenerowania KODU I.
 - **Nazwa odbiorcy (20 znaków)**: pole nazwy standardu jest krótkie, więc
   pełna nazwa firmy bywa ucinana. `AppSettingsKeys.paymentQRRecipientName`
   pozwala podać własny skrót (np. „IT-KRAK”); puste = pełna nazwa sprzedawcy
@@ -535,12 +541,33 @@ Scripts/build-app.sh                   # składanie bundla .app
   `outstandingAmount`, nazwą sprzedawcy i poprawnym 26-cyfrowym NRB (łącznie
   z kontrolą IBAN modulo 97). Opłacone, ukryte, walutowe i błędne dokumenty
   są jawnie pokazane jako pominięte. Kwota przelewu to saldo, nie brutto.
+- `Transfer.paymentReference` zasila podgląd oraz pole 12. W zwykłym
+  przelewie numer KSeF zajmuje cały pierwszy wiersz. Pozostałe trzy
+  mieszczą do 105 znaków numeru własnego, który pomijamy, gdy jest dłuższy.
+  Bez `ksefId` zostaje dotychczasowy tytuł z numerem własnym.
+  Przygotowanie i zapis sprawdzają format 35-znakowy. Błędny format
+  lub 36-znakowy numer z KSeF 1.0 powoduje pominięcie przelewu z podaniem
+  przyczyny. Zob. [struktura numeru KSeF](https://github.com/CIRFMF/ksef-api/blob/main/faktury/numer-ksef.md)
+  i schemat `KsefNumber` w [OpenAPI KSeF](https://api.ksef.mf.gov.pl/docs/v2/openapi.json).
 - MPP używa kodu `53` i pola 12 w kolejności
-  `/VAT/{zł,grosze}/IDC/{NIP}/INV/{numer faktury}`. Wymaga poprawnego NIP;
-  pełna faktura podpowiada pełny VAT, częściowo opłacona — VAT proporcjonalny
-  do salda. Podpowiedź jest edytowalna w UI, a generator pilnuje, by VAT był
-  dodatni, nie przekraczał kwoty przelewu ani limitu 10 cyfr części całkowitej.
-  Znaczniki MPP nie są przecinane separatorem wierszy.
+  `/VAT/{zł,grosze}/IDC/{NIP}/INV/{numer KSeF lub numer własny}`. Wymaga poprawnego NIP.
+  Aplikacja podpowiada pełny VAT dla nieopłaconej faktury, a przy częściowej
+  zapłacie oblicza VAT proporcjonalnie do salda. Użytkownik może zmienić
+  podpowiedź w UI. Generator pilnuje, by VAT był dodatni i nie przekraczał
+  kwoty przelewu ani limitu 10 cyfr części całkowitej.
+  Kwota z `/VAT/` i NIP z `/IDC/` zajmują łącznie najwyżej 33 znaki.
+  Znacznik `/INV/` i jego wartość (do 35 znaków) dokładamy w całości,
+  w razie potrzeby od kolejnego wiersza. Warianty bankowe mogą się różnić.
+  [Instrukcja mBanku dla firm](https://www.mbank.pl/firmy/uslugi-serwis-transakcyjny/import-przelewow/)
+  wymaga separatora dokładnie co 35 znaków, co dla części kwot VAT
+  koliduje z zachowaniem całego numeru w jednym wierszu. Import MPP
+  w takim wariancie wymaga osobnego sprawdzenia w banku.
+- Dla przelewów z **datą realizacji od 1.01.2027** brak numeru KSeF wywołuje
+  nieblokujące ostrzeżenie dla zakupu w PLN z NRB i dziesięciocyfrowym
+  NIP sprzedawcy (także z prefiksem PL). Model nie przechowuje kraju
+  sprzedawcy. Eksport nie sprawdza statusu VAT stron ani wyjątków od
+  obowiązku. Podstawa to [art. 108g i 108a ust. 3 pkt 3 i ust. 3a–3c ustawy o VAT](https://api.sejm.gov.pl/eli/acts/DU/2026/1263/text/T/D20261263L.pdf)
+  i [wyjaśnienia MF o płatnościach](https://ksef.podatki.gov.pl/identyfikator-zbiorczy/).
 - `BankTransferExportView` bierze multiselect z listy zakupów (brak zaznaczenia
   = widoczny filtr), pozwala wybrać własny rachunek PLN ze słownika albo
   wpisać NRB, datę nie wcześniejszą niż bieżąca oraz kodowanie UTF-8,
@@ -548,6 +575,25 @@ Scripts/build-app.sh                   # składanie bundla .app
   przelewów w pliku (mBank; banki korporacyjne mogą mieć inne limity).
   Eksport nie dotyka `Invoice.isPaid` ani historii wpłat — autoryzacja odbywa
   się dopiero po imporcie i weryfikacji w banku.
+
+## Dopasowanie wpłat z MT940
+
+- `MT940Parser` skleja podpola tytułu 20–25 w polu `:86:`. Obsługuje
+  separator `~` oraz `?` i `<` w rozpoznanym nagłówku opisu. Myślnik
+  zaczynający dalszy ciąg numeru KSeF nie zamyka pola.
+- `PaymentMatcher` rozpatruje widoczne dokumenty z otwartym saldem,
+  sprzedaż dla wpływów i zakupy dla wypływów. Pierwszeństwo ma dokładny
+  numer KSeF, także rozbity spacjami lub wierszami. Zanim rozpocznie
+  wyszukiwanie numeru własnego, usuwa z opisu identyfikatory, również
+  nieznane lokalnie. Zapobiega to dopasowaniu np. `1/2027` na granicy
+  NIP i daty w numerze KSeF.
+  Gdy numeru KSeF nie ma wśród kandydatów, dalsze dopasowanie obejmuje
+  wyłącznie dokumenty bez przypisanego numeru KSeF.
+- Identyfikator zbiorczy (`NIP-IZRRRRMM-XXXXXXXXXXXX-XX`, pole
+  `collectiveIdentifierNumber` w OpenAPI) lub kilka różnych numerów
+  KSeF wyklucza przypisanie do jednej faktury nawet przy zgodnym saldzie.
+  Numer KSeF albo własny daje wstępne zaznaczenie, samo unikatowe saldo
+  wymaga ręcznego wyboru. Użytkownik zatwierdza księgowanie.
 
 ## Windykacja i przypomnienia o płatnościach (C3/C4)
 

@@ -179,6 +179,113 @@ struct MT940ParserTests {
 @MainActor
 struct PaymentMatcherTests {
 
+    private let ksefId = "1111111111-20270102-65ED02180000-E7"
+    private let collectiveID = "1111111111-IZ202607-65ED02180000-E7"
+
+    @Test("Pełny numer KSeF wygrywa z numerem własnym i saldem innej faktury przy płatności częściowej")
+    func ksefTakesPriority() {
+        let target = makeInvoice(number: "FV/01", gross: 300)
+        target.ksefId = ksefId
+        let other = makeInvoice(number: "FV/02", gross: 100)
+        let proposals = PaymentMatcher.proposals(
+            transactions: [
+                BankTransaction(date: .now, amount: 100, title: "FV/02 \(ksefId)"),
+                BankTransaction(date: .now, amount: 100, title: "1111 111111-202 70102-65ed02 180000-e7"),
+                BankTransaction(date: .now, amount: 100, title: "1111111111 20270102 65ED02180000 E7"),
+                BankTransaction(date: .now, amount: 100, title: "1111111111 20270102-65ED02180000-E7"),
+                BankTransaction(date: .now, amount: 100, title: "\(ksefId)|FV/02"),
+                BankTransaction(date: .now, amount: 100, title: "49114020040000330200112177 \(ksefId)"),
+            ],
+            invoices: [other, target]
+        )
+        #expect(proposals.allSatisfy { $0.invoiceID == target.id && $0.confidence == .ksefNumber })
+        #expect(PaymentMatchProposal.Confidence.ksefNumber > .invoiceNumber)
+        #expect(PaymentMatchProposal.Confidence.ksefNumber.isPreselected)
+        #expect(PaymentMatchProposal.Confidence.ksefNumber.displayName.contains("KSeF"))
+        #expect(!target.isPaid && target.payments.isEmpty)
+    }
+
+    @Test("MT940 składa numer KSeF rozbity w /INV/ między podpolami i wierszem zaczynającym się od myślnika")
+    func ksefInStatementSegments() throws {
+        let invoice = makeInvoice(kind: .purchase)
+        invoice.ksefId = ksefId
+        for separator in ["~", "?", "<"] {
+            let statement = """
+            :61:2701050105D10,00NTRF
+            :86:020~00Przelew~20/VAT/2,00/IDC/1111111111
+            ~21/INV/1111111111
+            -20270102-65ED0~22218 0000-E~237~32Dostawca
+            -}
+            """.replacingOccurrences(of: "~", with: separator)
+            let transactions = MT940Parser.parse(statement)
+            let transaction = try #require(transactions.first)
+            #expect(transaction.title == "/VAT/2,00/IDC/1111111111/INV/1111111111-20270102-65ED0218 0000-E7")
+            #expect(transaction.counterparty == "Dostawca")
+            let result = try #require(PaymentMatcher.proposals(
+                transactions: transactions, invoices: [invoice]
+            ).first)
+            #expect(result.invoiceID == invoice.id && result.confidence == .ksefNumber)
+        }
+    }
+
+    @Test("Krótki numer własny ukryty w obcym numerze KSeF nie daje pewnego dopasowania")
+    func unknownKSeFDoesNotLeakIntoInvoiceNumber() {
+        let short = makeInvoice(number: "1/2027", gross: 100)
+        let paid = makeInvoice(number: "FV/02", gross: 100, isPaid: true)
+        paid.ksefId = ksefId
+        let titles = [ksefId, "111 1111111-20 270102-65ED0218 0000-E7", "1 \(ksefId) 2027",
+                      "1111111111 20270102-65ED02180000-E7",
+                      "49114020040000330200112177 \(ksefId)",
+                      "1111111111-20270102-65ED02-180000-E7"]
+        let proposals = PaymentMatcher.proposals(
+            transactions: titles.map { BankTransaction(date: .now, amount: 50, title: $0) },
+            invoices: [short, paid]
+        )
+        #expect(proposals.allSatisfy { $0.invoiceID == nil && $0.confidence == .none })
+
+        let sameAmount = PaymentMatcher.proposals(
+            transactions: [BankTransaction(date: .now, amount: 100, title: ksefId)],
+            invoices: [short]
+        )
+        #expect(sameAmount[0].confidence == .uniqueAmount)
+        #expect(!sameAmount[0].confidence.isPreselected)
+    }
+
+    @Test("Po usunięciu numeru KSeF zostaje osobno wpisany numer lokalnej faktury")
+    func ownNumberOutsideKSeF() {
+        let invoice = makeInvoice(number: "1/2027")
+        let transaction = BankTransaction(date: .now, amount: 50, title: "\(ksefId) FV 1/2027")
+        let result = PaymentMatcher.proposals(transactions: [transaction], invoices: [invoice])
+        #expect(result[0].invoiceID == invoice.id)
+        #expect(result[0].confidence == .invoiceNumber && result[0].confidence.isPreselected)
+
+        invoice.ksefId = "1111111111-20270103-65ED02180000-E8"
+        let conflict = PaymentMatcher.proposals(transactions: [transaction], invoices: [invoice])
+        #expect(conflict[0].invoiceID == nil)
+    }
+
+    @Test("Identyfikator zbiorczy i kilka numerów KSeF wykluczają przypisanie całego przelewu do jednej faktury")
+    func collectivePaymentHasNoSingleMatch() {
+        let invoice = makeInvoice(number: "IZ/2026", gross: 100)
+        invoice.ksefId = ksefId
+        let titles = [
+            collectiveID,
+            "1111111111-I Z20 2607-65ED0218 0000-e7",
+            "1111111111 IZ202607-65ED02180000-E7",
+            "49114020040000330200112177 \(collectiveID)",
+            "/VAT/23,00/IDC/1111111111/INV/|\(collectiveID)/TXT/IZ/2026",
+            "\(ksefId) \(collectiveID)",
+            "\(ksefId),1111111111-20270103-65ED02180000-E8",
+        ]
+        let proposals = PaymentMatcher.proposals(
+            transactions: titles.map { BankTransaction(date: .now, amount: 100, title: $0) },
+            invoices: [invoice]
+        )
+        #expect(proposals.allSatisfy { $0.invoiceID == nil && !$0.confidence.isPreselected })
+        #expect(PaymentMatcher.apply(proposals, invoices: [invoice]) == 0)
+        #expect(invoice.payments.isEmpty)
+    }
+
     @Test("Numer faktury w tytule przelewu daje pewne dopasowanie")
     func matchByInvoiceNumber() {
         let invoice = makeInvoice(number: "FV/2026/07/001", gross: 123)

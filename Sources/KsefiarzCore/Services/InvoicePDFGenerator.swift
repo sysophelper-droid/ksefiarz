@@ -488,9 +488,13 @@ struct InvoicePrintPageView: View {
         // aplikacją banku; KOD I (weryfikacja KSeF) na fakturze z numerem KSeF
         // lub offline; KOD II (CERTYFIKAT) na dokumentach offline.
         if let qrCodes {
-            HStack(alignment: .top, spacing: 24) {
+            let paymentNumber = qrCodes.payment == nil ? nil : KSeFPaymentReference.number(invoice.ksefId)
+            HStack(alignment: .top, spacing: paymentNumber == nil ? 24 : 10) {
                 if let payment = qrCodes.payment {
                     qrBox(image: payment, label: labels.text("Zapłać (QR)", "Pay (QR)"))
+                    if let paymentNumber {
+                        paymentReferenceNote(paymentNumber)
+                    }
                 }
                 if let verification = qrCodes.verification {
                     qrBox(image: verification, label: qrCodes.verificationLabel)
@@ -502,12 +506,30 @@ struct InvoicePrintPageView: View {
                     Text(note)
                         .font(.system(size: 8))
                         .foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: 200, alignment: .leading)
                 }
-                Spacer()
+                Spacer(minLength: 0)
             }
             .padding(.top, 6)
         }
+    }
+
+    /// Pole tytułu w QR ma 32 znaki. Pełny numer zostaje w osobnym
+    /// wierszu obok kodu, również przy braku XML do weryfikacji KSeF.
+    private func paymentReferenceNote(_ number: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("W tytule przelewu podaj numer KSeF.")
+            if labels.bilingual {
+                Text("Include the KSeF number in the payment reference.")
+            }
+            Text(verbatim: number)
+                .font(.system(size: 9, weight: .semibold, design: .monospaced))
+        }
+        .font(.system(size: 9))
+        .frame(width: 210, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.top, 10)
     }
 
     /// Pojedynczy kod QR z podpisem pod spodem.

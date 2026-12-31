@@ -51,6 +51,7 @@ public enum ElixirPaymentExporter {
     public struct Transfer: Identifiable, Equatable, Sendable {
         public let id: UUID
         public let invoiceNumber: String
+        public let ksefId: String?
         public let recipientName: String
         public let recipientAddress: String
         public let recipientNIP: String
@@ -62,6 +63,7 @@ public enum ElixirPaymentExporter {
         public init(
             id: UUID,
             invoiceNumber: String,
+            ksefId: String? = nil,
             recipientName: String,
             recipientAddress: String,
             recipientNIP: String,
@@ -72,6 +74,7 @@ public enum ElixirPaymentExporter {
         ) {
             self.id = id
             self.invoiceNumber = invoiceNumber
+            self.ksefId = KSeFPaymentReference.number(ksefId)
             self.recipientName = recipientName
             self.recipientAddress = recipientAddress
             self.recipientNIP = recipientNIP
@@ -79,6 +82,36 @@ public enum ElixirPaymentExporter {
             self.amount = amount
             self.vatAmount = vatAmount
             self.usesSplitPayment = usesSplitPayment
+        }
+
+        /// Identyczny w podglądzie i w pliku: tytuł zwykłego przelewu
+        /// (wiersze rozdzielone „|”) albo sama wartość /INV/ dla MPP.
+        public var paymentReference: String {
+            if usesSplitPayment {
+                return ksefId ?? String(sanitizedText(invoiceNumber).prefix(maxTextLineLength))
+            }
+            guard let ksefId else {
+                return wrappedText(invoiceNumber, maximumLines: maxTextLines)
+            }
+            // Numer własny jest dodatkiem. Nie wysyłamy jego fragmentu,
+            // gdy nie mieści się w trzech pozostałych wierszach.
+            let extra = sanitizedText(invoiceNumber)
+            guard !extra.isEmpty, extra != ksefId,
+                  extra.count <= (maxTextLines - 1) * maxTextLineLength else { return ksefId }
+            var lines = [ksefId]
+            var remaining = extra[...]
+            while !remaining.isEmpty {
+                lines.append(String(remaining.prefix(maxTextLineLength)))
+                remaining = remaining.dropFirst(maxTextLineLength)
+            }
+            return lines.joined(separator: "|")
+        }
+
+        /// Data realizacji, niezależnie od daty wystawienia. Wśród przelewów
+        /// PLN na NRB zakup krajowy rozpoznajemy po polskim NIP sprzedawcy.
+        public func warnsAboutMissingKSeF(on date: Date, calendar: Calendar = .current) -> Bool {
+            ksefId == nil && !normalizedNIP(recipientNIP).isEmpty
+                && calendar.component(.year, from: date) >= 2027
         }
     }
 
@@ -147,6 +180,8 @@ public enum ElixirPaymentExporter {
         }
     }
 
+    private static let invalidKSeFReason = "numer KSeF musi mieć format 35-znakowy. Sprawdź pełny numer faktury w KSeF."
+
     /// Buduje listę przelewów możliwych do wyeksportowania i osobną listę
     /// odrzuceń. Do paczki trafiają wyłącznie widoczne, nieopłacone zakupy
     /// krajowe w PLN z poprawnym rachunkiem sprzedawcy.
@@ -159,6 +194,7 @@ public enum ElixirPaymentExporter {
             let reason: String?
             let account = normalizedNRB(invoice.paymentBankAccount ?? "")
             let recipientNIP = normalizedNIP(invoice.sellerNIP)
+            let ksefId = KSeFPaymentReference.number(invoice.ksefId)
             let amount = invoice.outstandingAmount
 
             if invoice.kind != .purchase {
@@ -177,6 +213,8 @@ public enum ElixirPaymentExporter {
                 reason = "kwota salda jest nieprawidłowa albo przekracza limit formatu"
             } else if invoice.splitPayment && !InvoiceValidator.isValidNIP(recipientNIP) {
                 reason = "MPP wymaga poprawnego NIP sprzedawcy"
+            } else if let ksefId, !KSeFPaymentReference.fitsElixir(ksefId) {
+                reason = invalidKSeFReason
             } else {
                 reason = nil
             }
@@ -206,6 +244,7 @@ public enum ElixirPaymentExporter {
             transfers.append(.init(
                 id: invoice.id,
                 invoiceNumber: invoice.invoiceNumber,
+                ksefId: ksefId,
                 recipientName: invoice.sellerName,
                 recipientAddress: invoice.sellerAddress,
                 recipientNIP: recipientNIP,
@@ -272,6 +311,11 @@ public enum ElixirPaymentExporter {
 
             let details: String
             let documentCode: String
+            if let ksefId = transfer.ksefId, !KSeFPaymentReference.fitsElixir(ksefId) {
+                throw ExportError.invalidTransfer(
+                    invoiceNumber: transfer.invoiceNumber, reason: invalidKSeFReason
+                )
+            }
             if transfer.usesSplitPayment {
                 let recipientNIP = normalizedNIP(transfer.recipientNIP)
                 guard InvoiceValidator.isValidNIP(recipientNIP) else {
@@ -293,11 +337,11 @@ public enum ElixirPaymentExporter {
                 details = splitPaymentDetails(
                     vatAmount: vat,
                     recipientNIP: recipientNIP,
-                    invoiceNumber: transfer.invoiceNumber
+                    reference: transfer.paymentReference
                 )
                 documentCode = "53"
             } else {
-                details = wrappedText(transfer.invoiceNumber, maximumLines: maxTextLines)
+                details = transfer.paymentReference
                 guard !details.isEmpty else {
                     throw ExportError.invalidTransfer(
                         invoiceNumber: transfer.invoiceNumber,
@@ -420,17 +464,26 @@ public enum ElixirPaymentExporter {
     private static func splitPaymentDetails(
         vatAmount: Double,
         recipientNIP: String,
-        invoiceNumber: String
+        reference: String
     ) -> String {
         let vat = String(
             format: "%.2f",
             locale: Locale(identifier: "en_US_POSIX"),
             roundedCurrency(vatAmount)
         ).replacingOccurrences(of: ".", with: ",")
-        let nip = recipientNIP.filter(\.isNumber)
-        let invoice = String(sanitizedText(invoiceNumber).prefix(maxTextLineLength))
-        let raw = "/VAT/\(vat)/IDC/\(nip)/INV/\(invoice)"
-        return structuredLines(raw).joined(separator: "|")
+        // /VAT/ z kwotą (do 13 znaków) i /IDC/ z NIP zajmują do 33 znaków.
+        // Dokładamy całe elementy, więc także przy maksymalnym VAT wystarczą
+        // trzy wiersze, a numer KSeF zawsze zajmuje osobny wiersz.
+        var lines = ["/VAT/\(vat)/IDC/\(recipientNIP)"]
+        for part in ["/INV/", reference] {
+            let last = lines.count - 1
+            if lines[last].count + part.count <= maxTextLineLength {
+                lines[last] += part
+            } else {
+                lines.append(part)
+            }
+        }
+        return lines.joined(separator: "|")
     }
 
     private static func wrappedText(_ value: String, maximumLines: Int) -> String {
@@ -458,30 +511,6 @@ public enum ElixirPaymentExporter {
             }
             result.append(String(remaining.prefix(cut)).trimmingCharacters(in: .whitespaces))
             remaining = String(remaining.dropFirst(cut)).trimmingCharacters(in: .whitespaces)
-        }
-        return result
-    }
-
-    /// Komunikatu MPP nie wolno przeciąć wewnątrz znacznika `/VAT/`,
-    /// `/IDC/` ani `/INV/`. Wartości mogą przechodzić do kolejnego wiersza.
-    private static func structuredLines(_ value: String) -> [String] {
-        let markers = ["/VAT/", "/IDC/", "/INV/", "/TXT/"]
-        var remaining = value
-        var result: [String] = []
-
-        while remaining.count > maxTextLineLength && result.count < maxTextLines - 1 {
-            var cut = maxTextLineLength
-            let prefix = String(remaining.prefix(cut))
-            for marker in markers {
-                for length in 1..<marker.count where prefix.hasSuffix(String(marker.prefix(length))) {
-                    cut = min(cut, maxTextLineLength - length)
-                }
-            }
-            result.append(String(remaining.prefix(cut)))
-            remaining = String(remaining.dropFirst(cut))
-        }
-        if !remaining.isEmpty {
-            result.append(String(remaining.prefix(maxTextLineLength)))
         }
         return result
     }

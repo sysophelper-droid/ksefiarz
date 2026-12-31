@@ -8,6 +8,7 @@ struct ElixirPaymentExporterTests {
 
     private let sourceAccount = "49114020040000330200112177"
     private let recipientAccount = "61109010140000071219812874"
+    private let ksefId = "5260250274-20261230-65ED02180000-E7"
 
     private var calendar: Calendar {
         var calendar = Calendar(identifier: .gregorian)
@@ -64,6 +65,20 @@ struct ElixirPaymentExporterTests {
         try #require(ElixirPaymentExporter.prepare(invoices: [invoice]).transfers.first)
     }
 
+    private func exportedDetails(_ transfer: ElixirPaymentExporter.Transfer) throws -> String {
+        let data = try ElixirPaymentExporter.data(
+            for: [transfer], options: options(date: date(2027, 1, 1)),
+            today: date(2026, 12, 31), calendar: calendar
+        )
+        let record = fields(from: String(decoding: data, as: UTF8.self))
+        try #require(record.count == 16)
+        #expect(record[1] == "20270101")
+        #expect(record[14] == (transfer.usesSplitPayment ? "53" : "51"))
+        let lines = record[11].components(separatedBy: "|")
+        #expect(lines.count <= 4 && lines.allSatisfy { $0.count <= 35 })
+        return record[11]
+    }
+
     /// Minimalny parser rekordu CSV: uwzględnia przecinki wewnątrz
     /// cudzysłowów (potrzebne dla kwoty VAT w komunikacie MPP).
     private func fields(from record: String) -> [String] {
@@ -97,6 +112,86 @@ struct ElixirPaymentExporterTests {
 
         #expect(text == "110,20260715,12300,11402004,0,\"49114020040000330200112177\",\"61109010140000071219812874\",\"Moja Firma|ul. Własna 1 Kraków\",\"Dostawca Sp. z o.o.|ul. Dostawcza 7 Warszawa\",0,10901014,\"FV/1\",\"\",\"\",\"51\",\"\"\r\n")
         #expect(fields(from: String(text.dropLast(2))).count == 16)
+    }
+
+    @Test("Pierwszy wiersz tytułu to cały numer KSeF, numer własny trafia tylko w całości")
+    func ordinaryKSeFTitle() throws {
+        for number in ["FV/1", String(repeating: "X", count: 105), String(repeating: "X", count: 106)] {
+            let invoice = purchase(number: number)
+            invoice.ksefId = " \(ksefId)\n"
+            let transfer = try transfer(from: invoice)
+            let details = try exportedDetails(transfer)
+            let lines = details.components(separatedBy: "|")
+            #expect(lines.first == ksefId)
+            #expect(lines.dropFirst().joined() == (number.count <= 105 ? number : ""))
+            #expect(transfer.paymentReference == details)
+            #expect(!transfer.warnsAboutMissingKSeF(on: date(2027, 1, 1), calendar: calendar))
+        }
+    }
+
+    @Test("MPP przenosi cały numer KSeF do /INV/ i nie łamie znaczników nawet dla maksymalnego VAT")
+    func splitPaymentKSeFReference() throws {
+        for (vat, expected) in [(0.01, "0,01"), (23.0, "23,00"), (1_234_567.89, "1234567,89"),
+                                (12_345_678.90, "12345678,90"), (9_999_999_999.99, "9999999999,99")] {
+            let invoice = purchase(gross: 50_000_000_000, vat: vat, splitPayment: true)
+            invoice.ksefId = ksefId
+            let transfer = try transfer(from: invoice)
+            let details = try exportedDetails(transfer)
+            #expect(transfer.paymentReference == ksefId)
+            #expect(details.hasSuffix("/INV/|\(ksefId)"))
+            #expect(details.contains("/VAT/\(expected)/IDC/5260250274"))
+            #expect(details.replacingOccurrences(of: "|", with: "")
+                == "/VAT/\(expected)/IDC/5260250274/INV/\(ksefId)")
+        }
+    }
+
+    @Test("Nieprawidłowy lub za długi numer KSeF jest zgłaszany zamiast skracania przy zapisie")
+    func invalidKSeFIsRejected() throws {
+        for split in [true, false] {
+            for invalid in ["5260250274-20261230-65ED02-180000-E7", ksefId + "A",
+                            String(ksefId.dropLast()), ksefId.replacingOccurrences(of: "-", with: "|")] {
+                let invoice = purchase(splitPayment: split)
+                invoice.ksefId = invalid
+                let preparation = ElixirPaymentExporter.prepare(invoices: [invoice])
+                #expect(preparation.transfers.isEmpty)
+                let reason = try #require(preparation.rejections.first?.reason)
+                #expect(reason.contains("KSeF") && reason.contains("35"))
+
+                // Publiczny inicjalizator pozwala ominąć etap przygotowania.
+                let direct = ElixirPaymentExporter.Transfer(
+                    id: invoice.id, invoiceNumber: invoice.invoiceNumber, ksefId: invalid,
+                    recipientName: invoice.sellerName, recipientAddress: invoice.sellerAddress,
+                    recipientNIP: invoice.sellerNIP, recipientAccount: recipientAccount,
+                    amount: 123, vatAmount: 23, usesSplitPayment: split
+                )
+                #expect(throws: ElixirPaymentExporter.ExportError.invalidTransfer(
+                    invoiceNumber: invoice.invoiceNumber, reason: reason
+                )) {
+                    try exportedDetails(direct)
+                }
+            }
+        }
+    }
+
+    @Test("Brak KSeF przy zakupie krajowym ostrzega od dnia realizacji 1.01.2027, ale nie blokuje pliku")
+    func domesticWarningFromExecutionDate() throws {
+        for split in [true, false] {
+            let invoice = purchase(number: "FV|1", splitPayment: split)
+            invoice.sellerNIP = "PL 526-025-02-74"
+            invoice.ksefId = " \n"
+            let transfer = try transfer(from: invoice)
+            #expect(!transfer.warnsAboutMissingKSeF(on: date(2026, 12, 31), calendar: calendar))
+            #expect(transfer.warnsAboutMissingKSeF(on: date(2027, 1, 1), calendar: calendar))
+            #expect(transfer.warnsAboutMissingKSeF(on: date(2028, 2, 1), calendar: calendar))
+            #expect(transfer.paymentReference == "FV 1")
+            let details = try exportedDetails(transfer).replacingOccurrences(of: "|", with: "")
+            #expect(details == (split ? "/VAT/23,00/IDC/5260250274/INV/FV 1" : "FV 1"))
+        }
+
+        let foreign = purchase()
+        foreign.sellerNIP = "DE123456789"
+        let transfer = try transfer(from: foreign)
+        #expect(!transfer.warnsAboutMissingKSeF(on: date(2027, 1, 1), calendar: calendar))
     }
 
     @Test("MPP używa kodu 53 i struktury VAT/IDC/INV łamanej do 35 znaków")

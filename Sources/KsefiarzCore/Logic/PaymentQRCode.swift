@@ -2,7 +2,8 @@ import Foundation
 
 /// Treść kodu QR polecenia przelewu w standardzie **2D ZBP** (Rekomendacja
 /// Związku Banków Polskich). Klient skanuje kod aplikacją banku i płaci
-/// bez ręcznego przepisywania rachunku, kwoty i tytułu.
+/// bez ręcznego przepisywania rachunku i kwoty. Numer KSeF trzeba
+/// dopisać w banku, bo nie mieści się w tytule standardu 2D.
 ///
 /// Format to dziewięć pól rozdzielonych znakiem `|` (potok):
 /// `NIP | KodKraju | NrRachunku | Kwota | NazwaOdbiorcy | Tytuł | Rez1 | Rez2 | Rez3`,
@@ -82,6 +83,9 @@ public enum PaymentQRCode {
         let name = truncatedName(recipientName)
         guard !name.isEmpty else { return nil }
 
+        // W danych z samych metadanych numer KSeF może zastępować brakujący
+        // numer własny. Obowiązkowy tytuł nie może być urwanym identyfikatorem.
+        guard !title.uppercased().contains(KSeFPaymentReference.identifierPattern) else { return nil }
         let paymentTitle = truncated(title, to: titleMaxLength)
         guard !paymentTitle.isEmpty else { return nil }
 
@@ -116,7 +120,7 @@ public enum PaymentQRCode {
     /// nam. Kwota to saldo pozostałe do zapłaty (`outstandingAmount`), dzięki
     /// czemu faktura opłacona (saldo 0) nie dostaje kodu, a częściowo
     /// opłacona — kod na kwotę brakującą. Odbiorcą jest sprzedawca, a tytułem
-    /// numer faktury.
+    /// numer własny faktury. Pełny numer KSeF drukujemy obok kodu.
     /// - Parameter recipientNameOverride: własna, krótka nazwa odbiorcy
     ///   z ustawień. Pole nazwy w standardzie 2D ZBP ma tylko 20 znaków, więc
     ///   pełna nazwa firmy bywa ucinana — override pozwala podać czytelny skrót
