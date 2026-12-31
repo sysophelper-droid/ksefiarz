@@ -666,14 +666,30 @@ public enum FA2XMLGenerator {
         return "    <Platnosc>\n\(inner)    </Platnosc>\n"
     }
 
-    /// Ucieczka znaków specjalnych XML.
+    /// Tekst elementów FA, FA_RR, JPK i VAT-UE. XML 1.0 § 2.2 i reguły
+    /// MF wykluczają znaki sterujące i nieznaki Unicode. Dodatkowo zamieniamy
+    /// NEL (U+0085) na spację. Filtr dotyczy tylko nowo generowanych danych.
     static func escape(_ value: String) -> String {
-        value
-            .replacingOccurrences(of: "&", with: "&amp;")
-            .replacingOccurrences(of: "<", with: "&lt;")
-            .replacingOccurrences(of: ">", with: "&gt;")
-            .replacingOccurrences(of: "\"", with: "&quot;")
-            .replacingOccurrences(of: "'", with: "&apos;")
+        var result = ""
+        result.reserveCapacity(value.utf8.count)
+        for scalar in value.unicodeScalars {
+            switch scalar {
+            case "&": result += "&amp;"
+            case "<": result += "&lt;"
+            case ">": result += "&gt;"
+            case "\"": result += "&quot;"
+            case "'": result += "&apos;"
+            case "\t", "\n", "\r": result.unicodeScalars.append(scalar)
+            default:
+                if scalar.value < 0x20 || (0x7F...0x9F).contains(scalar.value)
+                    || scalar.properties.isNoncharacterCodePoint {
+                    result += " "
+                } else {
+                    result.unicodeScalars.append(scalar)
+                }
+            }
+        }
+        return result
     }
 }
 

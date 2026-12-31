@@ -170,6 +170,17 @@ struct OfflineQueueEngineTests {
         #expect(invoice.offlineHashBase64 == KSeFCrypto.sha256Base64(Data(xml.utf8)))
     }
 
+    @Test("Dosłanie starszego XML nie stosuje filtra znaków po wyliczeniu skrótu offline")
+    func znakiZapisanegoDokumentu() async throws {
+        let xml = "<Faktura>Łódź\u{7F}🚜\u{85}</Faktura>"
+        let invoice = makeOfflineInvoice(xml: xml)
+        let sender = MockInvoiceSender()
+        try await OfflineQueueEngine.send(invoice, using: sender)
+        #expect(sender.sentXML == [Data(xml.utf8)])
+        #expect(invoice.offlineHashBase64 == KSeFCrypto.sha256Base64(Data(xml.utf8)))
+        #expect(invoice.rawXmlContent == xml)
+    }
+
     @Test("Dokument spoza kolejki nie jest wysyłany")
     func sendRejectsNonPending() async {
         let invoice = makeOfflineInvoice()
