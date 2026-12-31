@@ -47,6 +47,7 @@ public struct NewPurchaseView: View {
     @State private var isRecognizingScan = false
     @State private var ocrSummary: String?
     @State private var ocrError: String?
+    @State private var ocrAmountsNeedReview = false
     /// Kategorie użyte na dotychczasowych zakupach — do podpowiedzi.
     @State private var usedCategories: [String] = []
 
@@ -159,6 +160,10 @@ public struct NewPurchaseView: View {
                 }
 
                 Section("Kwoty") {
+                    if ocrAmountsNeedReview {
+                        Label("OCR nie zmienił kwot. Sprawdź netto i VAT na fakturze.", systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(.orange)
+                    }
                     TextField("Netto", value: $netAmount,
                               format: .number.precision(.fractionLength(2)))
                     TextField("VAT", value: $vatAmount,
@@ -295,8 +300,7 @@ public struct NewPurchaseView: View {
         Task { @MainActor in
             defer { isRecognizingScan = false }
             do {
-                let lines = try await InvoiceOCRService.recognizeTextLines(at: url)
-                let extraction = InvoiceOCRParser.parse(lines: lines, ownNIP: myNIP)
+                let extraction = try await InvoiceOCRService.extract(at: url, ownNIP: myNIP)
                 apply(extraction)
             } catch {
                 ocrError = error.localizedDescription
@@ -307,6 +311,7 @@ public struct NewPurchaseView: View {
     /// Nanosi rozpoznane pola na stan formularza — tylko pola rozpoznane;
     /// reszta (nabywca, status opłacenia, uwagi, kategoria) bez zmian.
     private func apply(_ extraction: InvoiceOCRExtraction) {
+        ocrAmountsNeedReview = extraction.amountsNeedReview
         guard !extraction.isEmpty else {
             ocrError = "Nie rozpoznano żadnych pól faktury — uzupełnij dane ręcznie."
             return

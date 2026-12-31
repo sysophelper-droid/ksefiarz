@@ -97,6 +97,9 @@ kolejność dowolna. ⚠️ operacje modyfikujące KSeF testować wyłącznie na
   dysku (stary cache czyszczony przy pierwszym starcie), neutralizacja formuł
   w CSV z odwracalnym importem, siedmiodniowa retencja załączników Mail,
   filtrowanie znaków odrzucanych przez KSeF.
+- [x] OCR na macOS 27: kwota potwierdzana drugim trybem Vision, kontrola zapisu
+  i sumy netto + VAT = brutto, niepewne kwoty zostają puste z ostrzeżeniem,
+  ponawianie przejściowych błędów silnika, podsumowania w osobnych komórkach.
 
 ### Audyt jakości — 20 usprawnień (22.07.2026)
 

@@ -240,6 +240,150 @@ struct InvoiceOCRParserTests {
         #expect(result.grossAmount == 1230.00)
     }
 
+    @Test("Nagłówek tabeli bez wiersza „Razem” nie zasłania kwot z etykiet")
+    func tableHeaderBeforeLabeledTotals() {
+        let lines = [
+            "Faktura nr FV/5/2026",
+            "Lp Nazwa Ilość Wartość netto VAT Wartość brutto",
+            "1 Hosting 12 szt 100,00 23% 123,00",
+            "Wartość netto: 100,00 PLN",
+            "Kwota VAT: 23,00 PLN",
+            "Do zapłaty: 123,00 PLN",
+        ]
+        let scan = lines.map { InvoiceOCRLine(text: $0, alternatives: [$0.replacingOccurrences(of: ",", with: ".")]) }
+        for result in [InvoiceOCRParser.parse(lines: lines), InvoiceOCRParser.parse(recognizedLines: scan)] {
+            #expect(!result.amountsNeedReview)
+            #expect(result.netAmount == 100)
+            #expect(result.vatAmount == 23)
+            #expect(result.grossAmount == 123)
+        }
+    }
+
+    @Test("Podzielony nagłówek i kilka pozycji nie są źródłem kwoty pod etykietą")
+    func splitTableHeaderBeforeItems() {
+        let table = [
+            "Lp Nazwa Ilość Wartość netto VAT", "Wartość brutto",
+            "1 Hosting 12 szt 100,00 23% 123,00",
+            "2 Domena 1 szt 50,00 23% 61,50",
+        ]
+        let result = InvoiceOCRParser.parse(lines: table + [
+            "Netto:", "150,00", "Kwota VAT:", "34,50", "Do zapłaty:", "184,50 PLN",
+        ])
+        #expect(!result.amountsNeedReview)
+        #expect(result.netAmount == 150)
+        #expect(result.vatAmount == 34.50)
+        #expect(result.grossAmount == 184.50)
+        let itemsOnly = InvoiceOCRParser.parse(lines: table)
+        #expect(!itemsOnly.amountsNeedReview)
+        #expect(itemsOnly.resolvedAmounts() == nil)
+    }
+
+    @Test("Kwota we własnej linii etykiety wygrywa z wcześniejszą liczbą pod nagłówkiem kolumny")
+    func inlineAmountBeforeColumnValue() {
+        let result = InvoiceOCRParser.parse(lines: [
+            "Wartość netto", "10,00", "Kwota VAT", "2,30", "Wartość brutto", "12,30",
+            "Netto: 100,00", "VAT: 23,00", "Do zapłaty: 123,00",
+        ])
+        #expect(result.netAmount == 100)
+        #expect(result.vatAmount == 23)
+        #expect(result.grossAmount == 123)
+    }
+
+    @Test("Komórki sumy w osobnych liniach nie zamieniają brutto w netto z zerowym VAT")
+    func totalInSeparateCells() {
+        let cells = ["Razem", "1 000,00", "230,00", "1 230,00"]
+        for lines in [cells, cells + ["Do zapłaty: 1 230,00 PLN"]] {
+            let result = InvoiceOCRParser.parse(lines: lines)
+            #expect(result.netAmount == 1000)
+            #expect(result.vatAmount == 230)
+            #expect(result.grossAmount == 1230)
+        }
+        let damaged = InvoiceOCRParser.parse(lines: ["Razem", "1 000,00", "230,00", "123,00", "Do zapłaty: 123,00"])
+        #expect(damaged.amountsNeedReview)
+        #expect(damaged.resolvedAmounts() == nil)
+    }
+
+    @Test("Uszkodzona kwota nie daje ani końcówki liczby, ani wartości z następnej linii", arguments: [
+        "1230", "1230,", "1230,0", "1230,000", "1230,0O", "123,00O", "1O23,00",
+        "12?30,00", "123 0,00", "1 23,00", "1.230.00", "123,00 0,00", "-1230,00",
+    ])
+    func damagedAmount(_ text: String) {
+        let result = InvoiceOCRParser.parse(lines: ["Do zapłaty: \(text) PLN", "42,00"])
+        #expect(result.amountsNeedReview)
+        #expect(result.grossAmount == nil)
+        #expect(result.resolvedAmounts() == nil)
+        #expect(!result.recognizedFieldNames.contains("kwoty"))
+    }
+
+    @Test("Błędna kwota pod etykietą lub w wierszu sumy blokuje wyliczanie z pozostałych liczb")
+    func damagedTotals() {
+        for lines in [
+            ["Netto: 1000,00", "VAT: 230,00", "Brutto:", "1230,0O PLN"],
+            ["Do zapłaty:", "12 O 30,00 PLN"],
+            ["Razem", "1 000,00", "230,00", "1230,0O PLN", "Do zapłaty: 123,00"],
+            ["Netto: 1000,00", "VAT: 23O,00", "Do zapłaty: 1230,00"],
+            ["Razem 1000,00 230,0 1230,00", "Do zapłaty: 123,00"],
+        ] {
+            let result = InvoiceOCRParser.parse(lines: lines)
+            #expect(result.amountsNeedReview)
+            #expect(result.resolvedAmounts() == nil)
+        }
+    }
+
+    @Test("Rozbieżność netto + VAT i brutto nawet o grosz nie nadpisuje szkicu")
+    func inconsistentTotalsKeepDraft() {
+        var draft = ManualPurchaseDraft()
+        draft.netAmount = 800
+        draft.vatAmount = 184
+        for lines in [
+            ["Suma netto: 1000,00", "Kwota VAT: 230,00", "Brutto: 123,00"],
+            ["Netto: 1000,00", "VAT: 230,00", "Brutto: 123,00", "Do zapłaty: 0,00"],
+            ["Netto: 1000,00", "VAT: 230,00", "Do zapłaty: 1229,99"],
+            ["Netto: 1000,00", "Brutto: 123,00"],
+            ["Razem 1000,00 230,00 1230,01", "Do zapłaty: 123,00"],
+            ["Razem 23,00 1000,00 230,00 253,00"],
+        ] {
+            let result = InvoiceOCRParser.parse(lines: ["Faktura nr FV/1"] + lines)
+            #expect(result.amountsNeedReview)
+            #expect(result.netAmount == nil && result.vatAmount == nil && result.grossAmount == nil)
+            let merged = result.applied(to: draft)
+            #expect(merged.netAmount == 800 && merged.vatAmount == 184)
+            #expect(merged.documentNumber == "FV/1")
+        }
+    }
+
+    @Test("Sprzeczne kandydatury Vision, brak potwierdzenia lub niepełne grosze blokują wpisanie kwoty")
+    func conflictingCandidates() {
+        for other in ["1230,00 PLN", "123,0 PLN", "12O,00 PLN", ""] {
+            let result = InvoiceOCRParser.parse(recognizedLines: [
+                InvoiceOCRLine(text: "Do zaplaty:"),
+                InvoiceOCRLine(text: "123,00 PLN", alternatives: ["123.00", other]),
+            ])
+            #expect(result.amountsNeedReview)
+            #expect(result.grossAmount == nil)
+            #expect(result.applied(to: ManualPurchaseDraft()).grossAmount == 0)
+        }
+        let summary = InvoiceOCRParser.parse(recognizedLines: [
+            InvoiceOCRLine(text: "Razem 100,00 23,00 123,00", alternatives: ["Razem 1000,00 230,00 1230,00"]),
+        ])
+        #expect(summary.amountsNeedReview)
+        #expect(summary.resolvedAmounts() == nil)
+    }
+
+    @Test("Różne zapisy tej samej kwoty i zgodna suma z groszami są akceptowane")
+    func consistentAmountCandidates() {
+        let result = InvoiceOCRParser.parse(recognizedLines: [
+            InvoiceOCRLine(text: "Do zapłaty: 1\u{202F}230,00 PLN", alternatives: [
+                "Do zaplaty:1230.00PLN", "1.230,00 zł", "1\u{00A0}230,00",
+            ]),
+        ])
+        #expect(!result.amountsNeedReview)
+        #expect(result.grossAmount == 1230)
+        let cents = InvoiceOCRParser.parse(lines: ["Razem 0,20 0,10 0,30"])
+        #expect(cents.grossAmount == 0.30)
+        #expect(InvoiceOCRParser.amounts(in: "VAT 23%: 230,00") == [230])
+    }
+
     // MARK: - Wyprowadzanie kwot
 
     @Test("resolvedAmounts: brakująca kwota wynika z netto + VAT = brutto")

@@ -1460,11 +1460,13 @@ nabywca UE) zweryfikowany oficjalną XSD (xmllint, 14.07.2026).
   heurystyczny — UI zawsze każe zweryfikować dane przed zapisem, a wynik
   nadpisuje wyłącznie pola rozpoznane (nabywca, status opłacenia, uwagi,
   kategoria i kurs zostają nietknięte — `InvoiceOCRExtraction.applied(to:)`).
-- **Podział warstw**: `InvoiceOCRService` (Services) zamienia plik na linie
-  tekstu; `InvoiceOCRParser` (Logic, czysta funkcja z pełnymi testami)
-  zamienia linie na `InvoiceOCRExtraction`. PDF z warstwą tekstową
-  (≥ 32 znaki na stronę) czytany jest wprost przez `PDFPage.string` — bez
-  strat OCR; strona-skan jest renderowana do bitmapy (300 DPI, limit 4000 px).
+- Formularz korzysta z **`InvoiceOCRService.extract(at:ownNIP:)`**. Serwis
+  przekazuje linie wraz z alternatywnymi odczytami kwot do czystego
+  `InvoiceOCRParser`, który zwraca `InvoiceOCRExtraction`. Samo
+  `recognizeTextLines(at:)` zwraca surowy tekst bez alternatywnych odczytów.
+  PDF z warstwą tekstową (≥ 32 znaki na stronę) czytany jest wprost przez
+  `PDFPage.string`. Strona ze skanem jest renderowana do bitmapy (300 DPI,
+  limit 4000 px).
   Obrazy są przed OCR obracane zgodnie z orientacją EXIF i skalowane do
   maks. 4000 px dłuższego boku, żeby nie dekodować dużych zdjęć do pełnej
   bitmapy. Obraz przechodzi przez `VNRecognizeTextRequest` (`.accurate`, korekcja
@@ -1472,6 +1474,28 @@ nabywca UE) zweryfikowany oficjalną XSD (xmllint, 14.07.2026).
   `supportedRecognitionLanguages()` (pl/en) — żądanie niewspieranego języka
   kończy się błędem `perform`. Obserwacje sortowane w kolejność czytania
   (współrzędne Vision są znormalizowane z początkiem w lewym dolnym rogu).
+- Po błędzie wykonania Vision (`operationFailed`, `internalError`, `timeout`
+  lub zaobserwowany na macOS 27 `e5rt_stream_completion_handler call failed`)
+  serwis ponawia tylko bieżący odczyt bitmapy. Po 150 i 300 ms tworzy nową
+  parę `VNRecognizeTextRequest` i `VNImageRequestHandler`. Trzecia porażka
+  daje polski komunikat `InvoiceOCRError.recognitionFailed`. Błędy pliku,
+  formatu, obrazu i anulowanie kończą odczyt bez ponowień.
+- **Kontrola kwot ze skanu** porównuje wartości w dwóch pierwszych
+  propozycjach `.accurate` (jeśli są dwie) z pierwszym odczytem `.fast`
+  tego samego obszaru bitmapy. Fragmenty z trybu `.fast` są łączone od
+  lewej według położenia ich środków. Spacja tysięcy i wybór separatora
+  dziesiętnego nie zmieniają wartości. Brak potwierdzenia, rozbieżne
+  odczyty albo uszkodzona liczba (np. `123 0,00`, `1230,0O`, `1230,0`)
+  wstrzymują wypełnienie wszystkich trzech kwot. Flaga `amountsNeedReview`
+  włącza ostrzeżenie w sekcji „Kwoty”. Pozostałe pola nadal są rozpoznawane.
+- **Regresja na macOS 27.2.1** wystąpiła po rozciągnięciu obrazu 1200 × 700
+  na A4 595 × 842 pkt już przy tworzeniu PDF (litery ok. 2,43 razy wyższe
+  względem szerokości). Na tej samej bitmapie 2479 × 3508 px przy 300 DPI
+  Vision w rewizji 3 zwrócił `Do zaplaty: 123,00 PLN` w trybie `.accurate`
+  (pewność 1,0, brak 1230 wśród 10 propozycji) i `Do zaplaty'1230,00 PLN`
+  w trybie `.fast` (0,5). Sam próg pewności nie wykrywa zgubionego zera.
+  Dalsze propozycje też bywają mylące. Dla poprawnego PNG trzecia miała
+  120,00 przy pewności 1,0, mimo że pierwsze dwie wskazały 1230,00.
 - **Heurystyki parsera** (wszystkie odporne na zgubione diakrytyki —
   `normalized` foldinguje, `ł` zamieniane jawnie, bo nie jest znakiem
   składanym): numer po „Faktura … nr"/etykietach (ucinany przed „z dnia"
@@ -1481,16 +1505,21 @@ nabywca UE) zweryfikowany oficjalną XSD (xmllint, 14.07.2026).
   z pominięciem NIP własnej firmy i wyborem najbliższego od etykiety
   „Sprzedawca"; zagraniczny VAT ID tylko z prefiksem z
   `VIESVerification.viesCountryCodes` i tylko w linii z „VAT"/„NIP";
-  kwoty najpierw z wiersza podsumowania (netto+VAT=brutto uwiarygodnia
-  komplet; brutto = ostatnia kwota wiersza, a para bezpośrednio przed nią
-  ma pierwszeństwo — klasyczny układ „netto VAT brutto"), potem z etykiet;
-  rachunek NRB przez `ElixirPaymentExporter.isValidNRB` (numer w kontekście
-  „nabywcy" tylko jako ostateczność). `resolvedAmounts()` wyprowadza
+  kwoty z trzech końcowych kolumn wiersza podsumowania „netto VAT brutto”
+  albo z etykiet. Po samodzielnym „Razem”, „Suma” lub „Ogółem” parser
+  rozpoznaje też trzy komórki w kolejnych liniach. Kwota w linii etykiety
+  ma pierwszeństwo przed liczbą pod etykietą. Parser zagląda pod samodzielną
+  etykietę tylko wtedy, gdy kolejna linia wygląda jak komórka kwoty.
+  Pomija wiersze pozycji z opisem lub stawką procentową.
+  W każdym układzie suma musi zgadzać się co do grosza.
+  Rozbieżność blokuje uzupełnianie kwot, także z innych wierszy.
+  Rachunek NRB sprawdza `ElixirPaymentExporter.isValidNRB` (numer w kontekście
+  „nabywcy” tylko jako ostateczność). `resolvedAmounts()` wyprowadza
   brakującą kwotę z równania netto+VAT=brutto (samo brutto → netto=brutto,
-  VAT=0 — przypadek paragonu); **para netto+VAT ma pierwszeństwo przed
-  brutto**, a jawna etykieta „Suma/Wartość brutto” wygrywa z „Do zapłaty”,
-  bo to ostatnie bywa saldem po częściowej wpłacie (ujemna różnica nigdy
-  nie jest ufana). Nazwa z łączonej linii „Sprzedawca: …, NIP: …” jest
+  VAT=0 — przypadek paragonu). Jawna etykieta „Suma/Wartość brutto”
+  wygrywa z „Do zapłaty”, bo to ostatnie bywa saldem po częściowej wpłacie.
+  Zerowe saldo nie zastępuje brutto opłaconej faktury.
+  Nazwa z łączonej linii „Sprzedawca: …, NIP: …” jest
   odcinana przed identyfikatorem; kody walut, VAT ID i prefiks IBAN są
   niewrażliwe na wielkość liter. Pułapki pokryte testami: „Do zapłaty:
   0,00", numer faktury `1/07/2026` (nie jest datą — daty odrzucane tylko
@@ -1500,10 +1529,11 @@ nabywca UE) zweryfikowany oficjalną XSD (xmllint, 14.07.2026).
   firmowego (nad etykietą „Sprzedawca") lepszy niż NIP nabywcy. Samo
   brutto zgodne z brutto edytowanego szkicu nie zeruje istniejącego
   podziału netto/VAT.
-- Testy e2e prawdziwego Vision (syntetyczny „skan" rysowany Core Text →
-  PNG oraz PDF-obraz bez warstwy tekstowej) są w `InvoiceOCRServiceTests`
-  i przechodzą lokalnie w ~1 s; treść syntetyczna bez polskich znaków,
-  bo zestaw języków Vision zależy od wersji systemu.
+- Testy Vision w `InvoiceOCRServiceTests` działają szeregowo. Obejmują PNG,
+  skany PDF A4 z kwotami ze spacją i bez niej, przekrzywieniem do 1,5°
+  i rozdzielczością od 100 DPI oraz osobny test rozciągniętego obrazu.
+  Syntetyczny tekst Core Text nie zawiera polskich znaków, bo zestaw
+  języków Vision zależy od wersji systemu.
 
 ## Faktura proforma (E2)
 
