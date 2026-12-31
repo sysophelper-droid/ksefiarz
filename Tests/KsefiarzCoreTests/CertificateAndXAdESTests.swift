@@ -340,7 +340,7 @@ struct KSeFServiceCertificateAuthTests {
         transport.routeOK("auth/challenge", data: AuthFixtures.challenge)
         transport.routeOK("auth/xades-signature", data: AuthFixtures.authInit)
         transport.routeOK("auth/token/redeem", data: AuthFixtures.tokens)
-        transport.routeOK("auth/AUTH-REF-1", data: AuthFixtures.authOK)
+        transport.routeOK("auth/rev2/AUTH-REF-1", data: AuthFixtures.certificateAuthOK)
     }
 
     /// Trasy przepływu tokenowego (używane przy fail-backu).
@@ -379,6 +379,9 @@ struct KSeFServiceCertificateAuthTests {
         #expect(token == "ACCESS-JWT")
         #expect(service.lastAuthenticationMethod == .certificate)
 
+        let status = try #require(transport.request(matching: "auth/rev2/AUTH-REF-1"))
+        #expect(status.httpMethod == "GET")
+        #expect(status.value(forHTTPHeaderField: "Authorization") == "Bearer temp-jwt")
         let request = try #require(transport.request(matching: "auth/xades-signature"))
         #expect(request.value(forHTTPHeaderField: "Content-Type") == "application/xml")
         let body = String(decoding: try #require(request.httpBody), as: UTF8.self)
@@ -412,7 +415,7 @@ struct KSeFServiceCertificateAuthTests {
         }
         routeTokenAuth(on: transport)
         transport.routeOK("auth/token/redeem", data: AuthFixtures.tokens)
-        transport.routeOK("auth/AUTH-REF-1", data: AuthFixtures.authOK)
+        transport.routeOK("auth/rev2/AUTH-REF-1", data: AuthFixtures.authOK)
 
         let service = makeService(transport: transport, certificate: certificate, token: "tok-abc")
         let token = try await service.authenticate()
@@ -455,7 +458,7 @@ struct KSeFServiceCertificateAuthTests {
         transport.routeOK("auth/challenge", data: AuthFixtures.challenge)
         routeTokenAuth(on: transport)
         transport.routeOK("auth/token/redeem", data: AuthFixtures.tokens)
-        transport.routeOK("auth/AUTH-REF-1", data: AuthFixtures.authOK)
+        transport.routeOK("auth/rev2/AUTH-REF-1", data: AuthFixtures.authOK)
 
         let service = makeService(transport: transport, certificate: expired, token: "tok-abc", keys: keys)
         let token = try await service.authenticate()
@@ -516,7 +519,7 @@ struct LiveCertificateAuthTests {
 
         #expect(!accessToken.isEmpty)
         #expect(service.lastAuthenticationMethod == .certificate)
-        print("Uwierzytelnienie certyfikatem na żywo: OK (token \(accessToken.prefix(16))…)")
+        print("Uwierzytelnienie certyfikatem na żywo: OK")
     }
 
     @Test("Pełny cykl na api-test: wniosek o certyfikat KSeF i logowanie nim", .enabled(if: liveNIP != nil))

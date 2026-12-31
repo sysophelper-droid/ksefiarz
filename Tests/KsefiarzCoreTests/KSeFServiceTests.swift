@@ -84,6 +84,12 @@ enum AuthFixtures {
         #"{"referenceNumber":"AUTH-REF-1","authenticationToken":{"token":"temp-jwt","validUntil":"2026-12-31T00:00:00Z"}}"#.utf8
     )
     static let authOK = Data(#"{"status":{"code":200,"description":"Uwierzytelnianie zakończone sukcesem"}}"#.utf8)
+    static let certificateAuthOK = Data("""
+    {"startDate":"2026-06-11T18:00:00.0154302+00:00",
+     "authenticationMethodInfo":{"category":{"code":"XadesSignature","rawCode":"XadesSignature",
+     "displayName":"Podpis XAdES"},"code":"xades.qualified-seal","displayName":"Pieczęć kwalifikowana"},
+     "status":{"code":200,"description":"Uwierzytelnianie zakończone sukcesem"}}
+    """.utf8)
     static let authPending = Data(#"{"status":{"code":100,"description":"Uwierzytelnianie w toku"}}"#.utf8)
     static let tokens = Data(
         #"{"accessToken":{"token":"ACCESS-JWT","validUntil":"2026-06-12T00:00:00Z"},"refreshToken":{"token":"REFRESH-JWT","validUntil":"2026-06-18T00:00:00Z"}}"#.utf8
@@ -96,7 +102,7 @@ private func routeSuccessfulAuth(on transport: MockTransport) {
     transport.routeOK("security/public-key-certificates", data: AuthFixtures.certificates)
     transport.routeOK("auth/ksef-token", data: AuthFixtures.authInit)
     transport.routeOK("auth/token/redeem", data: AuthFixtures.tokens)
-    transport.routeOK("auth/AUTH-REF-1", data: AuthFixtures.authOK)
+    transport.routeOK("auth/rev2/AUTH-REF-1", data: AuthFixtures.authOK)
 }
 
 /// Buduje usługę z zerowym odstępem odpytywania i testowym kluczem publicznym.
@@ -163,6 +169,10 @@ struct KSeFServiceAuthTests {
         let decrypted = try #require(keys.decryptOAEPSHA256(encrypted))
         #expect(String(decoding: decrypted, as: UTF8.self) == "tok-abc|1781202877958")
 
+        let status = try #require(transport.request(matching: "auth/rev2/AUTH-REF-1"))
+        #expect(status.httpMethod == "GET")
+        #expect(status.value(forHTTPHeaderField: "Authorization") == "Bearer temp-jwt")
+
         // Redeem używa tokenu operacji uwierzytelnienia (Bearer).
         let redeemRequest = try #require(transport.request(matching: "auth/token/redeem"))
         #expect(redeemRequest.value(forHTTPHeaderField: "Authorization") == "Bearer temp-jwt")
@@ -179,7 +189,7 @@ struct KSeFServiceAuthTests {
 
         // Dwa pierwsze odpytania zwracają "w toku", trzecie sukces.
         var statusCalls = 0
-        transport.route("auth/AUTH-REF-1") { _ in
+        transport.route("auth/rev2/AUTH-REF-1") { _ in
             statusCalls += 1
             return (200, statusCalls < 3 ? AuthFixtures.authPending : AuthFixtures.authOK)
         }
@@ -199,7 +209,7 @@ struct KSeFServiceAuthTests {
         transport.routeOK("security/public-key-certificates", data: AuthFixtures.certificates)
         transport.routeOK("auth/ksef-token", data: AuthFixtures.authInit)
         transport.routeOK(
-            "auth/AUTH-REF-1",
+            "auth/rev2/AUTH-REF-1",
             data: Data(#"{"status":{"code":450,"description":"Błędny token","details":["Nieprawidłowy token"]}}"#.utf8)
         )
 
@@ -231,7 +241,7 @@ struct KSeFServiceAuthTests {
         routes.routeOK("security/public-key-certificates", data: AuthFixtures.certificates)
         routes.routeOK("auth/ksef-token", data: AuthFixtures.authInit)
         routes.routeOK("auth/token/redeem", data: AuthFixtures.tokens)
-        routes.routeOK("auth/AUTH-REF-1", data: AuthFixtures.authOK)
+        routes.routeOK("auth/rev2/AUTH-REF-1", data: AuthFixtures.authOK)
         routes.route("auth/challenge") { _ in
             challengeCalls += 1
             if challengeCalls < 3 {

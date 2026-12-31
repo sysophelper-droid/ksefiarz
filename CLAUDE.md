@@ -34,19 +34,22 @@ swift test --filter LiveKSeFIntegrationTests
 produkcję i nie modyfikuj tam uprawnień**; takie operacje testuj na mockach
 albo na środowisku `test`.
 
-Token dla środowiska testowego (self-signed XAdES, działa wyłącznie na `test`;
-wymaga venv z `signxml requests cryptography lxml`):
+Token dla środowiska testowego (self-signed XAdES, tylko `test`, Python 3.10+).
+Przechwyć token w zmiennej powłoki, aby nie trafił do logów.
 
 ```bash
-python3 Scripts/get-test-token.py --nip <NIP>
+python3 -m venv /tmp/ksef-venv
+/tmp/ksef-venv/bin/python -m pip install -r Scripts/requirements.txt
+KSEF_LIVE_TOKEN="$(/tmp/ksef-venv/bin/python Scripts/get-test-token.py --nip 9999999999)"
 ```
 
-Wysyłka e2e na środowisku testowym (jedyna dozwolona wysyłka na żywo;
-`LiveSendTests` = sesja interaktywna, `LiveBatchSendTests` = sesja wsadowa):
+Wysyłka e2e na środowisku testowym (jedyna dozwolona wysyłka na żywo).
+Dla sesji wsadowej użyj filtra `LiveBatchSendTests`.
 
 ```bash
-KSEF_LIVE_SEND=1 KSEF_LIVE_ENV=test KSEF_LIVE_NIP=<NIP> \
-KSEF_LIVE_TOKEN=<token testowy> swift test --filter LiveSendTests
+KSEF_LIVE_SEND=1 KSEF_LIVE_ENV=test KSEF_LIVE_NIP=9999999999 \
+KSEF_LIVE_TOKEN="$KSEF_LIVE_TOKEN" swift test --filter LiveSendTests
+unset KSEF_LIVE_TOKEN
 ```
 
 Test na żywo uwierzytelnienia certyfikatem (self-signed, tylko `test`;

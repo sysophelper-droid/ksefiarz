@@ -691,7 +691,7 @@ ten audyt:
 - Hosty: `https://api{-test,-demo,}.ksef.mf.gov.pl/api/v2` (enum `KSeFEnvironment`).
 - Auth tokenem: challenge → RSA-OAEP(SHA-256) na `token|timestampMs` kluczem
   publicznym MF (z `/security/public-key-certificates`, usage `KsefTokenEncryption`)
-  → `/auth/ksef-token` → polling `/auth/{ref}` do `status.code == 200` →
+  → `/auth/ksef-token` → polling `GET /auth/rev2/{referenceNumber}` do `status.code == 200` →
   `/auth/token/redeem` → Bearer JWT.
 - Auth certyfikatem (preferowana; fail-back do tokenu): challenge → podpisany
   XAdES-BES `AuthTokenRequest` (ns `http://ksef.mf.gov.pl/auth/token/2.0`,
@@ -699,6 +699,16 @@ ten audyt:
   (Content-Type `application/xml`) → polling → redeem. XAdESSigner emituje
   dokument w postaci kanonicznej (exc-c14n) bajt w bajt — NIE formatować XML.
   Środowisko `test` akceptuje self-signed (2.5.4.97 = `VATPL-{NIP}`).
+- Obie metody odpytują status w rewizji 2 z Bearerem operacji. W OpenAPI
+  2.11.1 `AuthenticationOperationStatusResponseRev2` zachowuje `status`
+  (100 w toku, 200 sukces, ≥400 błąd ze szczegółami), a metodę opisuje
+  `authenticationMethodInfo`. Wdrożenie na TEST w 2.10.0 (16.11.2026),
+  na DEMO i PROD w 2.10.1 (26.11 i 1.12.2026). Wsparcie starej rewizji
+  kończy się 15.06.2027 (potem HTTP 410).
+- Późniejsze daty dostępności na DEMO i PROD (30.12.2026 i 1.01.2027)
+  dotyczą operacji na tokenach. Skrypt testowy po XAdES wywołuje
+  `POST /tokens/rev2` (domyślnie 90 dni) i czeka, aż
+  `GET /tokens/rev2/{referenceNumber}` zwróci `status.code == "Active"`.
 - Certyfikaty KSeF: enrollment WYMAGA auth podpisem XAdES (tokenem się nie
   da — błąd 25002); CSR musi zawierać DOKŁADNIE dane z GET
   `/certificates/enrollments/data` (25003). Typy: `Authentication` (typ 1,

@@ -153,8 +153,11 @@ Tests/KsefiarzCoreTests/          # Swift Testing — model, parser, usługa, kr
   zaszyfrowanym kluczem prywatnym (PKCS#8 `ENCRYPTED PRIVATE KEY`, PBES2 —
   PBKDF2 + AES-CBC) — aplikacja prosi wtedy o hasło do klucza.
   Aplikacja pilnuje ważności (ostrzeżenie 30 dni przed wygaśnięciem),
-  a przy niepowodzeniu loguje się zapasowo tokenem KSeF (tokeny mają
-  przestać działać z końcem 2026 r.).
+  a przy niepowodzeniu loguje się zapasowo tokenem KSeF. Tokeny utworzone
+  przed 1.01.2027 są ważne do 30.11.2027. Tokeny utworzone dotychczasową
+  metodą od 1.01 do 30.09.2027 są ważne przez 90 dni od utworzenia.
+  Nowe tokeny KSeF mogą być ważne do 365 dni od utworzenia lub wskazanej
+  daty rozpoczęcia ważności (domyślnie 90 dni, Dz.U. 2026 poz. 1771).
 - **Automatyczne odnowienie certyfikatów** — na ok. 30 dni przed końcem
   ważności aplikacja sama składa wniosek o nowy certyfikat (typ 1 i typ 2)
   i podmienia go w pęku kluczy, zanim stary przestanie działać. Odnowienie

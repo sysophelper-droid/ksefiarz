@@ -290,7 +290,7 @@ public struct KSeFInvoiceProcessingResult: Equatable, Sendable {
 /// 1. `POST /auth/challenge` — pobranie wyzwania i znacznika czasu,
 /// 2. zaszyfrowanie ciągu `token|timestampMs` RSA-OAEP (SHA-256) kluczem publicznym MF,
 /// 3. `POST /auth/ksef-token` — rozpoczęcie operacji uwierzytelnienia,
-/// 4. `GET /auth/{referenceNumber}` — odpytywanie o status do kodu 200,
+/// 4. `GET /auth/rev2/{referenceNumber}` — odpytywanie o status do kodu 200,
 /// 5. `POST /auth/token/redeem` — wymiana na właściwy `accessToken` (JWT).
 ///
 /// Wysyłka faktur odbywa się w sesji interaktywnej z obowiązkowym szyfrowaniem
@@ -448,7 +448,7 @@ public final class KSeFService {
     private func waitForAuthentication(referenceNumber: String, operationToken: String) async throws {
         for attempt in 0..<maxPollAttempts {
             let statusData = try await perform(
-                path: "auth/\(referenceNumber)",
+                path: "auth/rev2/\(referenceNumber)",
                 method: "GET",
                 body: nil,
                 bearer: operationToken

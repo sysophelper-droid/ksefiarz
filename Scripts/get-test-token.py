@@ -8,11 +8,11 @@ z uprawnieniami do odczytu i wystawiania faktur.
 
 NIGDY nie działa na produkcji — host jest zaszyty na api-test.
 
-Wymagania (venv):
+Wymagania (Python 3.10+):
     python3 -m venv /tmp/ksef-venv
-    /tmp/ksef-venv/bin/pip install signxml requests cryptography lxml
-Użycie:
-    /tmp/ksef-venv/bin/python Scripts/get-test-token.py --nip <NIP>
+    /tmp/ksef-venv/bin/python -m pip install -r Scripts/requirements.txt
+Użycie (przechwyć token, aby nie trafił do logów):
+    KSEF_LIVE_TOKEN="$(/tmp/ksef-venv/bin/python Scripts/get-test-token.py --nip 9999999999)"
 """
 
 import argparse
@@ -47,7 +47,7 @@ def api(method, path, *, bearer=None, body=None, content_type=None):
         json=body if data is None and body is not None else None, timeout=30,
     )
     if response.status_code >= 400:
-        sys.exit(f"BŁĄD {method} {path}: HTTP {response.status_code}\n{response.text}")
+        sys.exit(f"BŁĄD {method} {path}: HTTP {response.status_code}")
     return response.json() if response.text else {}
 
 
@@ -121,7 +121,7 @@ def main():
 
     print("5/6 Status uwierzytelnienia…", file=sys.stderr)
     for _ in range(30):
-        status = api("GET", f"/auth/{reference}", bearer=temp_token)["status"]
+        status = api("GET", f"/auth/rev2/{reference}", bearer=temp_token)["status"]
         if status["code"] == 200:
             break
         if status["code"] >= 400:
@@ -132,13 +132,24 @@ def main():
 
     access = api("POST", "/auth/token/redeem", bearer=temp_token)["accessToken"]["token"]
 
-    print("6/6 Generowanie tokenu KSeF…", file=sys.stderr)
-    token = api("POST", "/tokens", bearer=access, body={
+    print("6/6 Generowanie i aktywacja tokenu KSeF…", file=sys.stderr)
+    # Bez validFrom i validTo obowiązuje domyślny okres ważności (90 dni).
+    issued = api("POST", "/tokens/rev2", bearer=access, body={
         "permissions": ["InvoiceRead", "InvoiceWrite"],
         "description": args.description,
-    })["token"]
+    })
 
-    print(token)
+    # Po XAdES nie jest potrzebne dodatkowe zatwierdzenie, ale nadanie
+    # uprawnień jest asynchroniczne. Zwróć dopiero gotowy do użycia token.
+    for _ in range(30):
+        state = api("GET", f"/tokens/rev2/{issued['referenceNumber']}", bearer=access)["status"]
+        if state["code"] == "Active":
+            print(issued["token"])
+            return
+        if state["code"] not in ("Pending", "NotYetActive"):
+            sys.exit(f"Token nie został aktywowany: {state['displayName']}")
+        time.sleep(1)
+    sys.exit("Przekroczono czas oczekiwania na aktywację tokenu.")
 
 
 if __name__ == "__main__":
