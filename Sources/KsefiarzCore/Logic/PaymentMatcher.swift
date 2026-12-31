@@ -4,6 +4,8 @@ import Foundation
 /// przez użytkownika (aplikacja sama niczego nie księguje).
 public struct PaymentMatchProposal: Identifiable, Sendable {
     public enum Confidence: Int, Comparable, Sendable {
+        /// Pełny numer KSeF jednoznacznie wskazuje dokument.
+        case ksefNumber = 3
         /// Numer faktury odnaleziony w tytule przelewu.
         case invoiceNumber = 2
         /// Kwota operacji równa saldu dokładnie jednej faktury.
@@ -15,8 +17,11 @@ public struct PaymentMatchProposal: Identifiable, Sendable {
             lhs.rawValue < rhs.rawValue
         }
 
+        public var isPreselected: Bool { self >= .invoiceNumber }
+
         public var displayName: String {
             switch self {
+            case .ksefNumber: return "numer KSeF w tytule"
             case .invoiceNumber: return "numer faktury w tytule"
             case .uniqueAmount: return "zgodna kwota salda"
             case .none: return "brak dopasowania"
@@ -45,6 +50,38 @@ public enum PaymentMatcher {
             .lowercased()
     }
 
+    /// Odczytujemy także identyfikatory nieznane lokalnie. NIP i data
+    /// wewnątrz numeru KSeF mogą zawierać np. cały numer własny „1/2027”.
+    private static func references(in transaction: BankTransaction) -> (
+        numbers: Set<String>, hasCollectiveID: Bool, otherText: [String]
+    ) {
+        var numbers = Set<String>()
+        var hasCollectiveID = false
+        var otherText: [String] = []
+        // Najpierw pełny zapis. Inaczej sąsiadujący NRB wraz z początkiem
+        // NIP mógłby zostać uznany za osobny identyfikator bez myślników.
+        let patterns = [
+            KSeFPaymentReference.identifierPattern,
+            #/[0-9]{10}(IZ[0-9]{6}|[2-9][0-9]{3}(?:0[1-9]|1[0-2])(?:0[1-9]|[12][0-9]|3[01]))[0-9A-F]{14}/#,
+        ]
+        for field in [transaction.title, transaction.counterparty] {
+            var remainder = field.filter { !$0.isWhitespace && $0 != "|" }.uppercased()
+            for pattern in patterns where remainder.utf8.count >= 32 {
+                remainder = remainder.replacing(pattern) { match in
+                    if match.1.hasPrefix("IZ") {
+                        hasCollectiveID = true
+                    } else {
+                        numbers.insert(normalized(String(match.0)))
+                    }
+                    // Nie sklejaj fragmentów po obu stronach usuniętego numeru.
+                    return "\n"
+                }
+            }
+            otherText += remainder.split(separator: "\n").map { normalized(String($0)) }
+        }
+        return (numbers, hasCollectiveID, otherText)
+    }
+
     /// Buduje propozycje dopasowań dla wszystkich operacji wyciągu.
     public static func proposals(
         transactions: [BankTransaction],
@@ -66,14 +103,37 @@ public enum PaymentMatcher {
         for transaction: BankTransaction,
         in pool: [Invoice]
     ) -> PaymentMatchProposal {
-        let haystack = normalized(transaction.title + " " + transaction.counterparty)
+        let refs = references(in: transaction)
         let amount = abs(transaction.amount)
+        let unmatched = PaymentMatchProposal(transaction: transaction, invoiceID: nil, confidence: .none)
 
-        // 1. Numer faktury w tytule przelewu (najdłuższe numery najpierw —
+        // Jednej operacji zbiorczej nie przypisujemy do pojedynczej faktury,
+        // nawet jeśli jej saldo albo numer własny pasuje do opisu.
+        guard !refs.hasCollectiveID, refs.numbers.count <= 1 else { return unmatched }
+
+        // 1. Numer KSeF ma pierwszeństwo również przy zapłacie częściowej.
+        let fallback: [Invoice]
+        if let number = refs.numbers.first {
+            let hits = pool.filter { $0.ksefId.map(normalized) == number }
+            guard hits.count <= 1 else { return unmatched }
+            if let hit = hits.first {
+                return PaymentMatchProposal(
+                    transaction: transaction, invoiceID: hit.id, confidence: .ksefNumber
+                )
+            }
+            // Wyklucz dokumenty z innym, znanym numerem KSeF.
+            fallback = pool.filter { KSeFPaymentReference.number($0.ksefId) == nil }
+        } else {
+            fallback = pool
+        }
+
+        // 2. Numer własny poza identyfikatorami (najdłuższe numery najpierw —
         // „FV/2026/06/0012” nie może dopasować się do „FV/2026/06/001”).
-        let byNumber = pool
+        let byNumber = fallback
             .map { (invoice: $0, number: normalized($0.invoiceNumber)) }
-            .filter { !$0.number.isEmpty && haystack.contains($0.number) }
+            .filter { candidate in
+                !candidate.number.isEmpty && refs.otherText.contains { $0.contains(candidate.number) }
+            }
             .sorted { $0.number.count > $1.number.count }
         if let hit = byNumber.first {
             // Przy kilku trafieniach preferujemy zgodność kwoty z saldem.
@@ -87,8 +147,8 @@ public enum PaymentMatcher {
             )
         }
 
-        // 2. Kwota równa saldu dokładnie jednej faktury.
-        let byAmount = pool.filter {
+        // 3. Kwota równa saldu dokładnie jednej faktury.
+        let byAmount = fallback.filter {
             abs($0.outstandingAmount - amount) < PaymentLedger.tolerance
         }
         if byAmount.count == 1, let match = byAmount.first {
@@ -99,7 +159,7 @@ public enum PaymentMatcher {
             )
         }
 
-        return PaymentMatchProposal(transaction: transaction, invoiceID: nil, confidence: .none)
+        return unmatched
     }
 
     /// Księguje zatwierdzone propozycje. Zwraca liczbę zapisanych wpłat.
