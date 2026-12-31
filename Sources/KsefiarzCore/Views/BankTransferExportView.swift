@@ -200,6 +200,24 @@ public struct BankTransferExportView: View {
                 Text("Faktura \(transfer.invoiceNumber) · \(transfer.recipientAccount)")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(transfer.usesSplitPayment ? "Identyfikator MPP /INV/" : "Tytuł przelewu")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Text(verbatim: transfer.paymentReference.replacingOccurrences(of: "|", with: "\n"))
+                        .font(.system(.caption, design: .monospaced))
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if transfer.warnsAboutMissingKSeF(on: executionDate) {
+                    Label(
+                        "Brak numeru KSeF. Sprawdź, czy trzeba go podać w przelewie. Sprzedawca może być zwolniony z VAT lub faktura może pochodzić spoza KSeF.",
+                        systemImage: "exclamationmark.triangle"
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
                 if transfer.usesSplitPayment {
                     HStack {
                         Label("MPP", systemImage: "arrow.left.arrow.right")
