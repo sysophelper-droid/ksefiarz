@@ -239,11 +239,11 @@ public enum RyczaltCSVExporter {
         output += active.enumerated().map { index, row in
             var fields = [
                 String(index + 1), date(row.entryDate), date(row.revenueDate),
-                field(row.ksefNumber), field(row.documentNumber), field(row.contractorTaxID),
+                CSVText.field(row.ksefNumber), CSVText.field(row.documentNumber), CSVText.field(row.contractorTaxID),
             ]
             for rate in RyczaltRate.allCases { fields.append(amount(row.revenue(for: rate))) }
             fields.append(amount(row.amountPLN))
-            fields.append(field(row.notes))
+            fields.append(CSVText.field(row.notes))
             return fields.joined(separator: ";")
         }
 
@@ -263,12 +263,5 @@ public enum RyczaltCSVExporter {
 
     private static func amount(_ value: Double) -> String {
         abs(value) < 0.005 ? "" : String(format: "%.2f", value).replacingOccurrences(of: ".", with: ",")
-    }
-
-    private static func field(_ value: String) -> String {
-        if value.contains(";") || value.contains("\"") || value.contains("\n") || value.contains("\r") {
-            return "\"" + value.replacingOccurrences(of: "\"", with: "\"\"") + "\""
-        }
-        return value
     }
 }

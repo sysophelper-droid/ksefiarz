@@ -365,7 +365,7 @@ public final class KSeFService {
         nip: String,
         authToken: String,
         certificate: KSeFCertificate? = nil,
-        transport: HTTPTransport = URLSession.shared,
+        transport: HTTPTransport = AppHTTP.session,
         publicKeyResolver: @escaping PublicKeyResolver = KSeFCrypto.publicKey(fromDERCertificate:)
     ) {
         self.environment = environment
@@ -603,7 +603,7 @@ public final class KSeFService {
 
             for metadata in page.invoices {
                 let skipDocument = skipDocumentsFor.contains(metadata.ksefNumber)
-                invoices.append(await buildInvoice(from: metadata, skipDocument: skipDocument))
+                invoices.append(try await buildInvoice(from: metadata, skipDocument: skipDocument))
             }
 
             guard page.hasMore == true else { break }
@@ -634,13 +634,15 @@ public final class KSeFService {
 
     /// Buduje dane faktury: preferuje sparsowany dokument XML,
     /// a przy niepowodzeniu pobrania/parsowania korzysta z metadanych.
-    private func buildInvoice(from metadata: KSeFInvoiceMetadata, skipDocument: Bool = false) async -> FA2InvoiceData {
+    private func buildInvoice(from metadata: KSeFInvoiceMetadata, skipDocument: Bool = false) async throws -> FA2InvoiceData {
         var rawXML = ""
         var parsed: FA2InvoiceData?
 
         if !skipDocument, let xmlData = try? await downloadInvoice(ksefNumber: metadata.ksefNumber) {
+            // Nie zapisuj odrzuconego dokumentu przez awaryjną ścieżkę metadanych.
+            let source = try SafeXML(xmlData)
             rawXML = String(data: xmlData, encoding: .utf8) ?? ""
-            parsed = try? FA2XMLParser.parse(data: xmlData)
+            parsed = try? FA2XMLParser.parse(source)
         }
 
         if var invoice = parsed {

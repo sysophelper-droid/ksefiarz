@@ -1549,6 +1549,32 @@ nabywca UE) zweryfikowany oficjalną XSD (xmllint, 14.07.2026).
   obejmuje proformy (`BackupProforma`/`BackupProformaLine`, import z pominięciem
   duplikatów po id/numerze).
 
+## Bezpieczeństwo dokumentów i transportu
+
+- `SafeXML` sprawdza prolog przed utworzeniem drzewa faktury lub parsera
+  części XLSX. Odrzuca `DOCTYPE` z jawnym błędem, także przy synchronizacji
+  i przed wysyłką. `XMLDocument` używa `.nodeLoadExternalEntitiesNever`,
+  a `XMLParser` ma wyłączone rozwiązywanie encji i politykę `.never`.
+  Schematy FA(2), FA(3), FA_RR(1) i UPO 4.3 oraz sprawdzone przykłady MF
+  nie wymagają DTD. Oryginalny XML pozostaje źródłem bajtów dla skrótu i QR.
+- `FA2XMLGenerator.escape` koduje tekst nowych FA, FA_RR, JPK i VAT-UE,
+  w tym znaki `<` i `>` instrukcji przetwarzania. Na spacje zamienia znaki
+  niedozwolone w XML 1.0, zakresy z [reguł MF](https://github.com/CIRFMF/ksef-api/blob/main/faktury/weryfikacja-faktury.md)
+  i dodatkowo U+0085 (NEL), którego ta lista nie obejmuje. Zachowuje TAB, LF i CR.
+- `AppHTTP.session` obsługuje KSeF, Białą listę, NBP, VIES i Latarnię
+  bez cache, ciasteczek i magazynu poświadczeń. Bramka anonimowa zachowuje
+  ciasteczka w osobnej sesji efemerycznej. Przy starcie bundla
+  `pl.itkrak.ksefiarz` jednorazowo czyścimy `URLCache.shared`. Pusty plik
+  `.http-cache-cleared-v1` w katalogu cache aplikacji oznacza wykonaną migrację.
+- `CSVText` zabezpiecza pola tekstowe eksportów faktur, KPiR i ryczałtu
+  apostrofem i cytowaniem według [OWASP](https://owasp.org/www-community/attacks/CSV_Injection).
+  Czytnik cofa tę operację tylko dla cytowanych pól CSV z nagłówkiem własnego
+  eksportu. Ponowne zapisanie pliku w Excelu może usunąć zabezpieczenie.
+- `EmailAttachmentFiles` tworzy katalog wiadomości z prawami `0700`.
+  Błąd przekazania do Mail powoduje natychmiastowe sprzątanie. Przy starcie
+  aplikacja usuwa z katalogu tymczasowego wyłącznie katalogi `KsefiarzEmail-<UUID>`
+  modyfikowane ponad 7 dni temu, bez podążania za dowiązaniami.
+
 ## Gdzie przechowywane są dane
 
 - Baza: `~/Library/Application Support/Ksefiarz/Ksefiarz.store` (SQLite/SwiftData).

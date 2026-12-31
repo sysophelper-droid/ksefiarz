@@ -88,7 +88,7 @@ extension FA3AttachmentBlock {
     /// O trasie dosłania decyduje dokument źródłowy, także po odtworzeniu
     /// kopii bez attachmentJSON. Nie serializujemy ponownie drzewa XML.
     static func isPresent(in xml: Data) throws -> Bool {
-        guard let root = try? XMLDocument(data: xml, options: .nodeLoadExternalEntitiesNever).rootElement() else {
+        guard let root = try SafeXML(xml).document().rootElement() else {
             throw KSeFError.xmlParsingFailed("Nie można rozpoznać dokumentu faktury.")
         }
         return root.children?.contains { $0.kind == .element && $0.localName == "Zalacznik" } == true

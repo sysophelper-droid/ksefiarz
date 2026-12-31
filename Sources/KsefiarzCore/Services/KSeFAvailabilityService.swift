@@ -149,7 +149,7 @@ public final class KSeFAvailabilityService {
 
     public init(
         environment: KSeFEnvironment,
-        transport: HTTPTransport = URLSession.shared,
+        transport: HTTPTransport = AppHTTP.session,
         baseURL: URL? = nil
     ) {
         self.environment = environment

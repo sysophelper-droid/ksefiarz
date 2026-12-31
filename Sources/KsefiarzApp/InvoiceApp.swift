@@ -95,6 +95,11 @@ struct InvoiceApp: App {
     let sharedModelContainer = AppModelContainer.shared
 
     init() {
+        Task.detached(priority: .utility) {
+            AppHTTP.clearLegacyCacheIfNeeded()
+            EmailAttachmentFiles.removeExpired()
+        }
+
         // Ikona w pasku menu (NSStatusItem). Uruchamiana stąd, a nie z delegata
         // AppKit ani z `onAppear`, bo przy `@NSApplicationDelegateAdaptor`
         // `applicationDidFinishLaunching` bywa pomijany, a `onAppear` na

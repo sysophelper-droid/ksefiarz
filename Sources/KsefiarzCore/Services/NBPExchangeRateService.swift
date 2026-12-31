@@ -38,7 +38,7 @@ public struct NBPExchangeRateService {
     private let baseURL: URL
 
     public init(
-        transport: HTTPTransport = URLSession.shared,
+        transport: HTTPTransport = AppHTTP.session,
         baseURL: URL = URL(string: "https://api.nbp.pl")!
     ) {
         self.transport = transport

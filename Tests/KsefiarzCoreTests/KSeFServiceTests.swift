@@ -366,6 +366,19 @@ struct KSeFServiceFetchTests {
         #expect(queryBody.contains("Issue"))
     }
 
+    @Test("Synchronizacja nie zachowuje XML z DOCTYPE w fakturze zbudowanej z metadanych")
+    func odrzucenieDTD() async throws {
+        let transport = MockTransport()
+        routeSuccessfulAuth(on: transport)
+        transport.routeOK("invoices/query/metadata", data: metadataJSON())
+        transport.routeOK("invoices/ksef/", data: Data("<!DOCTYPE Faktura><Faktura/>".utf8))
+        let service = makeService(transport: transport, keys: TestRSAKeyPair())
+
+        await #expect(throws: KSeFError.xmlParsingFailed("Deklaracja DOCTYPE jest niedozwolona w dokumencie XML.")) {
+            try await service.fetchPurchaseInvoices(from: .distantPast, to: .now)
+        }
+    }
+
     @Test("Gdy XML jest niedostępny, faktura powstaje z metadanych")
     func fetchFallsBackToMetadata() async throws {
         let keys = TestRSAKeyPair()
