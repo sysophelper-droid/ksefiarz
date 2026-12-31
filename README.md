@@ -354,6 +354,10 @@ Tests/KsefiarzCoreTests/          # Swift Testing — model, parser, usługa, kr
   Faktura z numerem KSeF jest zapisywana jako przyjęta, bez numeru — jako
   lokalna. Stary binarny format `.xls` nie jest obsługiwany: z Fakturowni użyj
   opcji „Eksport do CSV”, a plik Excela zapisz jako `.xlsx`.
+- **Ochrona danych w CSV** — w eksporcie faktur, KPiR i ewidencji przychodów
+  Ksefiarz dodaje apostrof przed tekstem, który arkusz mógłby odczytać jako
+  formułę. Przy ponownym imporcie własnego pliku rozpoznaje układ nagłówków
+  i usuwa dodany apostrof. Kwoty ujemne pozostają liczbami.
 - **Uwagi na fakturze** — pole pod pozycjami na dowolny dopisek (np. numer
   zamówienia); trafia do XML (stopka faktury) i na wydruk PDF.
 - **Stawki VAT i zwolnienia** — pełny słownik stawek FA(3). Na nowych fakturach
@@ -693,7 +697,7 @@ Tests/KsefiarzCoreTests/          # Swift Testing — model, parser, usługa, kr
 
 ## Gdzie przechowywane są dane
 
-Wszystkie dane pozostają lokalnie na Twoim komputerze:
+Ksefiarz przechowuje dane lokalnie w następujących miejscach.
 
 | Dane | Lokalizacja |
 | --- | --- |
@@ -702,6 +706,12 @@ Wszystkie dane pozostają lokalnie na Twoim komputerze:
 | **Token KSeF** | pęk kluczy macOS (Keychain), pozycja `pl.itkrak.ksefiarz` |
 | **Certyfikaty KSeF (typ 1 i 2) z kluczami prywatnymi** | pęk kluczy macOS, pozycje `ksef.cert.*` w usłudze `pl.itkrak.ksefiarz` (osobno per środowisko) |
 | Eksporty (XML / WAPRO XML / PDF / zbiorczy PDF / CSV / UPO / kopia zapasowa) | lokalizacja wybrana w panelu zapisu |
+| Tymczasowe załączniki przekazane do Mail (PDF, XML) | `$TMPDIR/KsefiarzEmail-<UUID>/`. Przy uruchomieniu aplikacja usuwa swoje katalogi, które nie zmieniły się od ponad 7 dni. |
+| Dawna pamięć podręczna HTTP | `~/Library/Caches/pl.itkrak.ksefiarz/`. Po aktualizacji aplikacja jednorazowo usuwa stare odpowiedzi przez systemowe API i zostawia pusty znacznik `.http-cache-cleared-v1`. |
+
+Usługi KSeF, Białej listy, NBP, VIES i Latarni korzystają z sesji bez
+pamięci podręcznej HTTP, ciasteczek i magazynu poświadczeń. Bramka anonimowa
+przechowuje ciasteczka w pamięci na czas pobierania faktury.
 
 🔐 **Token KSeF** jest przechowywany w systemowym pęku kluczy (Keychain) —
 zaszyfrowany przez system i niedostępny dla innych procesów bez Twojej zgody.
