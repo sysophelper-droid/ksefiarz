@@ -49,6 +49,9 @@ Funkcje i luki:
   terminie, żądanie w EPU przy własnej stopie, osobni dłużnicy bez NIP (dziś
   zlewają się w jedną pozycję).
 - [ ] Stawki: adnotacja P_18 z oryginału przy „np I”, marża bez P_12 (P_13_11).
+- [ ] Import certyfikatu .p12/.pfx: test `importujePKCS12` utrwala, że na macOS
+  klucz jest nieeksportowalny i import się nie udaje, a przerwany import może
+  zostawić tożsamość w pęku kluczy. Sprawdzić `kSecImportToMemoryOnly`.
 - [ ] KSeF na `test`: ponowić generowanie tokenu rev2 i wniosek certyfikacyjny,
   gdy zwolnią się limity NIP 9999999999; wysyłka z załącznikiem na żywo.
 
@@ -90,6 +93,10 @@ kolejność dowolna. ⚠️ operacje modyfikujące KSeF testować wyłącznie na
   te same wpisy i sumy, pierwszy plik/korekta, okres częściowy, lista braków
   blokujących zapis.
 - [x] Edycja i korekta VAT RR nie czyszczą rachunku rolnika.
+- [x] Bezpieczeństwo: blokada DTD i encji XML, wspólna sesja HTTP bez cache na
+  dysku (stary cache czyszczony przy pierwszym starcie), neutralizacja formuł
+  w CSV z odwracalnym importem, siedmiodniowa retencja załączników Mail,
+  filtrowanie znaków odrzucanych przez KSeF.
 
 ### Audyt jakości — 20 usprawnień (22.07.2026)
 
