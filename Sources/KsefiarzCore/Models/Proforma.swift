@@ -271,7 +271,7 @@ public final class ProformaLine {
     public var unitNetPrice: Double
     /// Wartość netto pozycji.
     public var netAmount: Double
-    /// Stawka VAT (rawValue `VATRate`, np. "23").
+    /// Stawka VAT (odczyt przez `VATRate(stored:)`, np. "23").
     public var vatRate: String
     /// Kwota VAT pozycji.
     public var vatAmount: Double

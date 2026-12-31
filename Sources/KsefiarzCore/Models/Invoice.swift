@@ -183,6 +183,13 @@ public final class Invoice {
     /// "3_1" = towary używane, "3_2" = dzieła sztuki, "3_3" = antyki.
     public var marginProcedureRaw: String = ""
 
+    /// Podstawa zwolnienia z VAT (Adnotacje/Zwolnienie): rodzaj — "A" (P_19A,
+    /// ustawa), "B" (P_19B, dyrektywa), "C" (P_19C, inna) — i treść przepisu.
+    /// Puste = dokument bez podstawy. Wartości domyślne obowiązkowe
+    /// (lekka migracja istniejącej bazy).
+    public var exemptionBasisKindRaw: String = ""
+    public var exemptionBasisText: String = ""
+
     /// Samofakturowanie (Adnotacje P_17 = 1, art. 106d ust. 1 ustawy o VAT) —
     /// faktura wystawiona przez NABYWCĘ w imieniu i na rzecz sprzedawcy.
     /// Dla zakupów: my (nabywca) wystawiliśmy dokument w imieniu dostawcy;
@@ -407,6 +414,31 @@ public final class Invoice {
         set { paymentFormRaw = newValue?.rawValue }
     }
 
+    /// Podstawa zwolnienia zapisana na fakturze.
+    public var exemptionBasis: VATExemptionBasis? {
+        get { VATExemptionBasis(kindRaw: exemptionBasisKindRaw, text: exemptionBasisText) }
+        set {
+            exemptionBasisKindRaw = newValue?.kind.rawValue ?? ""
+            exemptionBasisText = newValue?.normalizedText ?? ""
+        }
+    }
+
+    /// Podstawa zwolnienia dokumentu: zapisana, a dla faktur pobranych przed
+    /// wprowadzeniem pola — odczytana z zachowanego XML.
+    public var documentExemptionBasis: VATExemptionBasis? {
+        exemptionBasis ?? rawXmlContent.flatMap(FA2XMLParser.exemptionBasis(inXML:))
+    }
+
+    /// Czy dokument zawiera sprzedaż zwolnioną od podatku.
+    public var hasExemptLines: Bool {
+        lines.contains { $0.ossRate == nil && VATRate(stored: $0.vatRate) == .exempt }
+    }
+
+    /// Czy podatek od którejś pozycji rozlicza nabywca („odwrotne obciążenie”).
+    public var hasReverseChargeLines: Bool {
+        lines.contains { $0.ossRate == nil && VATRate(stored: $0.vatRate).requiresReverseChargeNote }
+    }
+
     /// Pozycje posortowane po numerze wiersza.
     public var sortedLines: [InvoiceLine] {
         lines.sorted { $0.index < $1.index }
@@ -563,6 +595,7 @@ public extension Invoice {
             isSelfInvoicing: data.isSelfInvoicing,
             kind: kind
         )
+        exemptionBasis = data.exemptionBasis
     }
 
     /// Uzupełnia/odświeża szczegóły faktury danymi z dokumentu FA(2)
@@ -601,6 +634,7 @@ public extension Invoice {
         currency = data.currency
         splitPayment = data.splitPayment
         isSelfInvoicing = data.isSelfInvoicing
+        if let basis = data.exemptionBasis { exemptionBasis = basis }
         if let sale = data.saleDate { saleDate = sale }
         if !data.attachments.isEmpty { attachmentJSON = data.attachments.encodedJSON() }
 

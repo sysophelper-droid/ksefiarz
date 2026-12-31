@@ -136,7 +136,7 @@ struct JPKGapsTests {
         #expect(!buckets.isEmpty)
     }
 
-    @Test("JPK: waluta obca bez kursu i nieznana stawka VAT — kwoty nominalne, K_19/K_20")
+    @Test("JPK: waluta obca bez kursu i nieznana stawka VAT — kwoty nominalne, bez K_19/K_20")
     func jpkWalutaBezKursuINieznanaStawka() {
         let invoice = Invoice(
             invoiceNumber: "FV/EUR/17",
@@ -152,7 +152,7 @@ struct JPKGapsTests {
             exchangeRate: 0,
             kind: .sales
         )
-        // Stawka „17" nie jest znana schemie → gałąź `case nil` (podstawowa).
+        // Stawka „17" nie jest znana schemie → `VATRate.unrecognized`.
         invoice.lines = [
             InvoiceLine(index: 1, name: "Usługa", netAmount: 100, vatRate: "17", vatAmount: 17),
         ]
@@ -165,10 +165,14 @@ struct JPKGapsTests {
         let result = JPKV7Generator.generate(invoices: [invoice], options: options)
 
         #expect(result.salesCount == 1)
-        // Nieznana stawka „17" → wykazana jako podstawowa (K_19/K_20) + ostrzeżenie.
-        #expect(result.warnings.contains { $0.contains("nieznana stawka") })
-        #expect(result.xml.contains("<K_19>100.00</K_19>"))
-        #expect(result.xml.contains("<K_20>17.00</K_20>"))
+        // Nieznana stawka „17" nie jest po cichu podstawowa — ostrzeżenie
+        // podaje kwoty do ręcznego ujęcia.
+        #expect(result.warnings.contains {
+            $0.contains("nieznana stawka") && $0.contains("100.00") && $0.contains("17.00")
+        })
+        #expect(!result.xml.contains("<K_19>"))
+        #expect(!result.xml.contains("<K_20>"))
+        #expect(result.outputVAT == 0)
         // Waluta EUR bez kursu → kwoty przyjęte nominalnie (ostrzeżenie, bez duplikatu).
         let currencyWarnings = result.warnings.filter { $0.contains("bez kursu") }
         #expect(currencyWarnings.count == 1)
