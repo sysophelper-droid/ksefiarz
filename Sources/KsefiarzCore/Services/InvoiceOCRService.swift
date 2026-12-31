@@ -8,6 +8,7 @@ public enum InvoiceOCRError: LocalizedError {
     case unreadableFile
     case emptyDocument
     case noTextRecognized
+    case recognitionFailed
 
     public var errorDescription: String? {
         switch self {
@@ -17,6 +18,8 @@ public enum InvoiceOCRError: LocalizedError {
             return "Dokument nie zawiera żadnej strony."
         case .noTextRecognized:
             return "Nie rozpoznano tekstu w dokumencie — sprawdź jakość skanu."
+        case .recognitionFailed:
+            return "Nie udało się dokończyć rozpoznawania tekstu. Spróbuj ponownie za chwilę lub uzupełnij dane ręcznie."
         }
     }
 }
@@ -42,7 +45,7 @@ public enum InvoiceOCRService {
     /// Odczyt do formularza zachowuje również konkurencyjne wyniki Vision.
     public static func extract(at url: URL, ownNIP: String? = nil) async throws -> InvoiceOCRExtraction {
         try await Task.detached(priority: .userInitiated) {
-            let lines = try recognizeTextLinesSync(at: url)
+            let lines = try await recognizeLines(at: url)
             return InvoiceOCRParser.parse(recognizedLines: lines, ownNIP: ownNIP)
         }.value
     }
@@ -51,16 +54,16 @@ public enum InvoiceOCRService {
     /// Do wypełnienia pól faktury używaj metody extract(at:ownNIP:).
     public static func recognizeTextLines(at url: URL) async throws -> [String] {
         try await Task.detached(priority: .userInitiated) {
-            try recognizeTextLinesSync(at: url).map(\.text)
+            try await recognizeLines(at: url).map(\.text)
         }.value
     }
 
-    private static func recognizeTextLinesSync(at url: URL) throws -> [InvoiceOCRLine] {
+    private static func recognizeLines(at url: URL) async throws -> [InvoiceOCRLine] {
         if let pdf = PDFDocument(url: url) {
-            return try recognizeLines(pdf: pdf)
+            return try await recognizeLines(pdf: pdf)
         }
         if let image = loadCGImage(from: url) {
-            let lines = try ocrLines(cgImage: image)
+            let lines = try await ocrLines(cgImage: image)
             guard !lines.isEmpty else { throw InvoiceOCRError.noTextRecognized }
             return lines
         }
@@ -69,7 +72,7 @@ public enum InvoiceOCRService {
 
     // MARK: - PDF
 
-    private static func recognizeLines(pdf: PDFDocument) throws -> [InvoiceOCRLine] {
+    private static func recognizeLines(pdf: PDFDocument) async throws -> [InvoiceOCRLine] {
         guard pdf.pageCount > 0 else { throw InvoiceOCRError.emptyDocument }
         var lines: [InvoiceOCRLine] = []
         for pageIndex in 0..<min(pdf.pageCount, maxPages) {
@@ -78,7 +81,7 @@ public enum InvoiceOCRService {
             if textLayer.filter({ !$0.isWhitespace }).count >= minTextLayerCharacters {
                 lines.append(contentsOf: textLayer.components(separatedBy: .newlines).map { InvoiceOCRLine(text: $0) })
             } else if let image = render(page: page) {
-                lines.append(contentsOf: try ocrLines(cgImage: image))
+                lines.append(contentsOf: try await ocrLines(cgImage: image))
             }
         }
         guard lines.contains(where: { !$0.text.trimmingCharacters(in: .whitespaces).isEmpty }) else {
@@ -139,20 +142,58 @@ public enum InvoiceOCRService {
         return request
     }
 
+    /// Ograniczamy ponowienia do wykonania żądania na już odczytanej
+    /// bitmapie. Nie czytamy pliku ponownie ani nie powtarzamy innych stron.
+    static func withVisionRetry<T>(_ perform: () throws -> T) async throws -> T {
+        for attempt in 0..<3 {
+            if attempt > 0 { try await Task.sleep(for: .milliseconds(150 * attempt)) }
+            do {
+                return try perform()
+            } catch {
+                guard isEngineFailure(error) else { throw error }
+            }
+        }
+        throw InvoiceOCRError.recognitionFailed
+    }
+
+    private static func isEngineFailure(_ error: Error) -> Bool {
+        // Ogólny błąd wykonania może opakowywać np. błąd odczytu pliku.
+        let cause = (error as NSError).userInfo[NSUnderlyingErrorKey] as? Error ?? error
+        let ns = cause as NSError
+        if [NSCocoaErrorDomain, NSPOSIXErrorDomain, NSURLErrorDomain].contains(ns.domain) { return false }
+        if ns.domain == VNErrorDomain {
+            switch VNErrorCode(rawValue: ns.code) {
+            case .operationFailed, .internalError, .timeout: return true
+            case .unknownError: break
+            default: return false
+            }
+        }
+        // macOS 27 potrafi zwrócić bezpośrednio błąd silnika bez publicznego
+        // kodu Vision. Rozpoznajemy konkretną awarię kończenia obliczeń.
+        let signature = "e5rt_stream_completion_handler call failed"
+        return String(describing: cause).contains(signature) || ns.localizedDescription.contains(signature)
+    }
+
+    private static func recognize(_ image: CGImage, level: VNRequestTextRecognitionLevel) async throws -> [VNRecognizedTextObservation] {
+        try await withVisionRetry {
+            let request = textRequest(level: level)
+            let handler = VNImageRequestHandler(cgImage: image, options: [:])
+            try handler.perform([request])
+            return request.results ?? []
+        }
+    }
+
     /// Rozpoznaje tekst na obrazie i zwraca linie w kolejności czytania
     /// (z góry na dół, w wierszu od lewej).
-    private static func ocrLines(cgImage: CGImage) throws -> [InvoiceOCRLine] {
-        let request = textRequest(level: .accurate)
-        let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
-        try handler.perform([request])
-        let observations = request.results ?? []
+    private static func ocrLines(cgImage: CGImage) async throws -> [InvoiceOCRLine] {
+        let observations = try await recognize(cgImage, level: .accurate)
+        guard !observations.isEmpty else { return [] }
 
         // Nawet wszystkie propozycje .accurate potrafią gubić tę samą cyfrę.
-        // Drugi tryb czyta tę samą bitmapę. Gdy zawiedzie, zachowujemy inne
-        // pola, a brak potwierdzenia kwoty traktujemy jak niepewny odczyt.
-        let verification = textRequest(level: .fast)
-        try? handler.perform([verification])
-        let checks = (verification.results ?? []).sorted { $0.boundingBox.minX < $1.boundingBox.minX }
+        // Drugi tryb czyta tę samą bitmapę. Brak potwierdzenia kwoty
+        // traktujemy jak niepewny odczyt.
+        let checks = try await recognize(cgImage, level: .fast)
+            .sorted { $0.boundingBox.minX < $1.boundingBox.minX }
 
         // Vision zwraca współrzędne znormalizowane z początkiem w lewym
         // dolnym rogu — sortowanie od góry, w obrębie wiersza od lewej.

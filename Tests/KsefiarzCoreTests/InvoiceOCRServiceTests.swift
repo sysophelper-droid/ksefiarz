@@ -4,6 +4,7 @@ import Foundation
 import ImageIO
 import PDFKit
 import Testing
+import Vision
 @testable import KsefiarzCore
 
 @Suite("OCR faktur kosztowych — PDF i obrazy", .serialized)
@@ -246,8 +247,90 @@ struct InvoiceOCRServiceTests {
 
     @Test("Komunikaty błędów OCR są po polsku i niepuste")
     func errorDescriptions() {
-        for error in [InvoiceOCRError.unreadableFile, .emptyDocument, .noTextRecognized] {
+        for error in [InvoiceOCRError.unreadableFile, .emptyDocument, .noTextRecognized, .recognitionFailed] {
             #expect(!(error.errorDescription ?? "").isEmpty)
+        }
+    }
+}
+
+@Suite("OCR faktur kosztowych — ponawianie błędów silnika bez uruchamiania Vision")
+struct InvoiceOCRRetryTests {
+    private enum EngineError: Error {
+        case e5rtError(String, Int)
+    }
+
+    @Test("Po przejściowym błędzie e5rt druga próba zwraca wynik")
+    func transientEngineFailure() async throws {
+        var attempts = 0
+        let value = try await InvoiceOCRService.withVisionRetry {
+            attempts += 1
+            if attempts == 1 { throw EngineError.e5rtError("e5rt_stream_completion_handler call failed", 10) }
+            return "Do zapłaty: 1230,00 PLN"
+        }
+        #expect(attempts == 2)
+        #expect(value == "Do zapłaty: 1230,00 PLN")
+    }
+
+    @Test("Opakowany błąd e5rt jest ponawiany, a późniejszy błąd pliku przerywa próby")
+    func wrappedFailureThenFileError() async {
+        var attempts = 0
+        do {
+            try await InvoiceOCRService.withVisionRetry {
+                attempts += 1
+                if attempts == 1 {
+                    let cause = EngineError.e5rtError("e5rt_stream_completion_handler call failed", 10)
+                    throw NSError(domain: VNErrorDomain, code: VNErrorCode.unknownError.rawValue,
+                                  userInfo: [NSUnderlyingErrorKey: cause])
+                }
+                throw InvoiceOCRError.unreadableFile
+            }
+            Issue.record("Oczekiwano błędu pliku")
+        } catch {
+            #expect(error as? InvoiceOCRError == .unreadableFile)
+        }
+        #expect(attempts == 2)
+    }
+
+    @Test("Po trzech nieudanych próbach silnika użytkownik dostaje polski komunikat")
+    func persistentEngineFailure() async {
+        var attempts = 0
+        do {
+            try await InvoiceOCRService.withVisionRetry {
+                attempts += 1
+                throw NSError(domain: VNErrorDomain, code: VNErrorCode.internalError.rawValue)
+            }
+            Issue.record("Oczekiwano błędu rozpoznawania")
+        } catch {
+            #expect(error as? InvoiceOCRError == .recognitionFailed)
+            #expect(error.localizedDescription.contains("Spróbuj ponownie"))
+        }
+        #expect(attempts == 3)
+    }
+
+    @Test("Błędy pliku i obrazu, anulowanie i nieznane błędy nie są ponawiane")
+    func permanentFailure() async {
+        let file = CocoaError(.fileReadNoSuchFile)
+        let errors: [Error] = [
+            InvoiceOCRError.unreadableFile, file, CancellationError(),
+            NSError(domain: VNErrorDomain, code: VNErrorCode.invalidImage.rawValue),
+            NSError(domain: VNErrorDomain, code: VNErrorCode.ioError.rawValue),
+            NSError(domain: VNErrorDomain, code: VNErrorCode.operationFailed.rawValue,
+                    userInfo: [NSUnderlyingErrorKey: file]),
+            EngineError.e5rtError("inny błąd", 10),
+        ]
+        for expected in errors {
+            var attempts = 0
+            do {
+                try await InvoiceOCRService.withVisionRetry {
+                    attempts += 1
+                    throw expected
+                }
+                Issue.record("Oczekiwano przekazania błędu")
+            } catch {
+                #expect((error as NSError).domain == (expected as NSError).domain)
+                #expect((error as NSError).code == (expected as NSError).code)
+            }
+            #expect(attempts == 1)
         }
     }
 }

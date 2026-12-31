@@ -1304,6 +1304,12 @@ nabywca UE) zweryfikowany oficjalną XSD (xmllint, 14.07.2026).
   `supportedRecognitionLanguages()` (pl/en) — żądanie niewspieranego języka
   kończy się błędem `perform`. Obserwacje sortowane w kolejność czytania
   (współrzędne Vision są znormalizowane z początkiem w lewym dolnym rogu).
+- Po błędzie wykonania Vision (`operationFailed`, `internalError`, `timeout`
+  lub zaobserwowany na macOS 27 `e5rt_stream_completion_handler call failed`)
+  serwis ponawia tylko bieżący odczyt bitmapy. Po 150 i 300 ms tworzy nową
+  parę `VNRecognizeTextRequest` i `VNImageRequestHandler`. Trzecia porażka
+  daje polski komunikat `InvoiceOCRError.recognitionFailed`. Błędy pliku,
+  formatu, obrazu i anulowanie kończą odczyt bez ponowień.
 - **Kontrola kwot ze skanu** porównuje wartości w dwóch pierwszych
   propozycjach `.accurate` (jeśli są dwie) z pierwszym odczytem `.fast`
   tego samego obszaru bitmapy. Fragmenty z trybu `.fast` są łączone od
