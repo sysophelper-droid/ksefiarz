@@ -11,6 +11,47 @@ Zasady pracy i wiedza projektowa są w `CLAUDE.md` — tu tylko zadania.
   komputer (decyzja: na sam koniec). Usunie też pytanie o pęk kluczy po
   każdym wydaniu (ad-hoc zmienia sygnaturę).
 
+### Po audycie zgodności 2027 (31.12.2026)
+
+Terminowe:
+
+- [ ] Co pół roku (druga połowa czerwca i grudnia): dopisać nowe obwieszczenie
+  MF do `StatutoryInterestRates.table` — tabela kończy się 30.06.2027.
+- [ ] Token lub certyfikat KSeF: stare tokeny wygasają 30.11.2027.
+- [ ] JPK_EWP: stanowisko MF o roku bez przychodów (schema wymaga wiersza);
+  VAT miesięczny — przed 30.04.2027, kwartalny — przed wiosną 2028.
+- [ ] Słownik produktów: przejrzeć oznaczenia „załącznik 15” — od 1.01.2027
+  towary są opisane kodami CN, nie PKWiU (Dz.U. 2026 poz. 1270).
+
+Do sprawdzenia przez użytkownika:
+
+- [ ] Import przelewu MPP z numerem KSeF w swoim banku, bez autoryzacji
+  (mBank opisuje separator co 35 znaków, a wiersze bywają krótsze).
+- [ ] WAPRO nie ma kodu dla „oo” — zapisujemy „NP” z ostrzeżeniem; potwierdzić
+  z księgowością.
+
+Funkcje i luki:
+
+- [ ] Zerwanie sieci PO przesłaniu faktury w sesji interaktywnej uruchamia
+  automatyczne offline24 dla dokumentu, który KSeF mógł już przyjąć
+  (dosłanie skończy się odrzuceniem duplikatu, kod 440).
+- [ ] Identyfikatory zbiorcze KSeF (`/collective-identifiers`) — jedna płatność
+  za kilka faktur.
+- [ ] JPK_PKPIR(3) — odpowiednik JPK_EWP dla KPiR.
+- [ ] Nabywca zagraniczny w Podmiot2 (KodUE/NrVatUE, inny identyfikator)
+  w generatorze i parserze — bez tego nie ma WDT/eksportu, a JPK_EWP i CSV
+  ryczałtu nie mają identyfikatora takiego nabywcy.
+- [ ] Ostrzeżenie przy ręcznym zakupie i OCR: krajowa faktura od 1.01.2027 bez
+  numeru KSeF.
+- [ ] Ryczałt: kilka stawek na jednej fakturze (MF JPK_PD, pyt. 144).
+- [ ] Odsetki: art. 481 KC dla nabywców niebędących przedsiębiorcami, limit
+  odsetek maksymalnych przy własnej stopie, odsetki od wpłat częściowych po
+  terminie, żądanie w EPU przy własnej stopie, osobni dłużnicy bez NIP (dziś
+  zlewają się w jedną pozycję).
+- [ ] Stawki: adnotacja P_18 z oryginału przy „np I”, marża bez P_12 (P_13_11).
+- [ ] KSeF na `test`: ponowić generowanie tokenu rev2 i wniosek certyfikacyjny,
+  gdy zwolnią się limity NIP 9999999999; wysyłka z załącznikiem na żywo.
+
 ### Backlog propozycji funkcji (burza mózgów 12.07.2026)
 
 Zaproponowane do decyzji; ⭐ = rekomendowane (największy zwrot / rozsądny
@@ -26,6 +67,29 @@ kolejność dowolna. ⚠️ operacje modyfikujące KSeF testować wyłącznie na
   przy odejściu od biurka.
 
 ## Zrealizowane
+
+### Audyt zgodności 2027 — przepisy, API KSeF i zależności (31.12.2026)
+
+- [x] Biała lista VAT: nowy adres `wykazpodatnikowvat.mf.gov.pl` (stary MF
+  wyłączyło po 1.12.2026), osobne komunikaty limitu i braku połączenia; awaria
+  ani numer spoza polskiego NRB nie udają rachunku „spoza listy”.
+- [x] Stawki FA(3) i podstawa zwolnienia (P_19A–C) w XML, PDF, JPK_V7, JPK_FA,
+  VAT-UE, WAPRO i imporcie; nieznana stawka nigdy nie staje się 23%; dawne „0”
+  czytane jako „0 KR”; kopia zapasowa v15.
+- [x] Odsetki ustawowe w transakcjach handlowych liczone osobno za każde
+  półrocze (tabela z M.P. od 2016 r., dwa rodzaje dłużnika), własna stopa jako
+  opcja, wyliczenie w PDF, ostrzeżenie dla dłużnika bez NIP.
+- [x] Numer KSeF w płatnościach: Elixir-O i MPP, podgląd i ostrzeżenie
+  o braku, pierwszeństwo w dopasowaniu wpłat MT940, ochrona przed fałszywymi
+  trafieniami i przelewami zbiorczymi, instrukcja obok QR na PDF PL/EN.
+- [x] API KSeF 2027: `/auth/rev2`, wybór ważnego klucza MF z `publicKeyId`
+  i jednym ponowieniem po 21470, faktury z załącznikiem wyłącznie wsadowo
+  (także offline), terminy ważności tokenów, skrypt testowy z przypiętymi
+  zależnościami.
+- [x] Eksport JPK_EWP(4) — roczny plik ewidencji przychodów (ryczałt) obok CSV:
+  te same wpisy i sumy, pierwszy plik/korekta, okres częściowy, lista braków
+  blokujących zapis.
+- [x] Edycja i korekta VAT RR nie czyszczą rachunku rolnika.
 
 ### Audyt jakości — 20 usprawnień (22.07.2026)
 
