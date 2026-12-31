@@ -80,6 +80,7 @@ public protocol KSeFBatchSending: AnyObject {
         files: [KSeFBatchFile],
         schema: KSeFInvoiceSchema,
         offlineMode: Bool,
+        beforeClose: (@MainActor (String) throws -> Void)?,
         onPhase: (@MainActor (KSeFBatchPhase) -> Void)?
     ) async throws -> KSeFBatchSendResult
 }
@@ -113,7 +114,7 @@ struct OpenBatchSessionRequestDTO: Encodable {
     }
     let formCode: FormCodeDTO
     let batchFile: BatchFileInfo
-    let encryption: OpenOnlineSessionRequestDTO.EncryptionInfo
+    let encryption: EncryptionInfoDTO
     let offlineMode: Bool
 }
 
@@ -176,10 +177,13 @@ extension KSeFService {
     /// Pełny przebieg wysyłki wsadowej. Wszystkie dokumenty muszą należeć
     /// do JEDNEJ schemy (formCode sesji) — mieszanie FA(3) i FA_RR(1)
     /// wymaga osobnych sesji.
+    /// Po uploadzie, przed zleceniem przetwarzania, wywołujący może trwale
+    /// zapisać numer sesji. Błąd zapisu powstrzymuje wysłanie POST /close.
     public func sendInvoicesBatch(
         files: [KSeFBatchFile],
         schema: KSeFInvoiceSchema,
         offlineMode: Bool = false,
+        beforeClose: (@MainActor (String) throws -> Void)? = nil,
         onPhase: (@MainActor (KSeFBatchPhase) -> Void)? = nil
     ) async throws -> KSeFBatchSendResult {
         guard !files.isEmpty else { throw KSeFError.invalidResponse }
@@ -193,46 +197,39 @@ extension KSeFService {
         )
 
         // 3. Klucz symetryczny sesji + szyfrowanie części.
-        let publicKey = try await fetchEncryptionKey(usage: "SymmetricKeyEncryption")
         let aesKey = try KSeFCrypto.randomBytes(32)
         let iv = try KSeFCrypto.randomBytes(16)
-        let encryptedKey = try KSeFCrypto.rsaEncryptOAEPSHA256(aesKey, publicKey: publicKey)
         let encryptedParts = try package.parts.map {
             try KSeFCrypto.aesEncryptCBC($0, key: aesKey, iv: iv)
         }
 
         // 4. Otwarcie sesji wsadowej z deklaracją paczki i części.
         await notify(onPhase, .openingSession)
-        let openRequest = OpenBatchSessionRequestDTO(
-            formCode: FormCodeDTO(
-                systemCode: schema.systemCode,
-                schemaVersion: schema.schemaVersion,
-                value: schema.value
-            ),
-            batchFile: .init(
-                fileSize: package.zipData.count,
-                fileHash: package.zipHashBase64,
-                fileParts: encryptedParts.enumerated().map { index, part in
-                    .init(
-                        ordinalNumber: index + 1,
-                        fileSize: part.count,
-                        fileHash: KSeFCrypto.sha256Base64(part)
-                    )
-                }
-            ),
-            encryption: .init(
-                encryptedSymmetricKey: encryptedKey.base64EncodedString(),
-                initializationVector: iv.base64EncodedString()
-            ),
-            offlineMode: offlineMode
+        let batchFile = OpenBatchSessionRequestDTO.BatchFileInfo(
+            fileSize: package.zipData.count,
+            fileHash: package.zipHashBase64,
+            fileParts: encryptedParts.enumerated().map { index, part in
+                .init(
+                    ordinalNumber: index + 1,
+                    fileSize: part.count,
+                    fileHash: KSeFCrypto.sha256Base64(part)
+                )
+            }
         )
-        let openData = try await perform(
-            path: "sessions/batch",
-            method: "POST",
-            body: try JSONEncoder().encode(openRequest),
-            bearer: try requireAccessToken()
-        )
+        let openData = try await openSession(path: "sessions/batch", aesKey: aesKey, iv: iv) { encryption in
+            OpenBatchSessionRequestDTO(
+                formCode: FormCodeDTO(
+                    systemCode: schema.systemCode,
+                    schemaVersion: schema.schemaVersion,
+                    value: schema.value
+                ),
+                batchFile: batchFile,
+                encryption: encryption,
+                offlineMode: offlineMode
+            )
+        }
         let session: OpenBatchSessionResponseDTO = try decode(openData)
+        guard !session.referenceNumber.isEmpty else { throw KSeFError.invalidResponse }
 
         // 5. Upload części pod adresy magazynu (łącznik: ordinalNumber).
         let uploads = session.partUploadRequests.sorted { $0.ordinalNumber < $1.ordinalNumber }
@@ -248,6 +245,7 @@ extension KSeFService {
         }
 
         // 6. Zamknięcie sesji — start przetwarzania i generowania UPO.
+        try await beforeClose?(session.referenceNumber)
         await notify(onPhase, .closingSession)
         var closeWasConfirmed = true
         do {

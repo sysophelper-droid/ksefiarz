@@ -78,12 +78,18 @@ enum AuthFixtures {
     )
     /// Certyfikat jest atrapą — testy podmieniają resolver klucza publicznego.
     static let certificates = Data(
-        #"[{"certificate":"RkFLRQ==","certificateId":"AQ==","publicKeyId":"AQ==","usage":["KsefTokenEncryption","SymmetricKeyEncryption"],"validFrom":"2026-01-01T00:00:00Z","validTo":"2030-01-01T00:00:00Z"}]"#.utf8
+        #"[{"certificate":"RkFLRQ==","certificateId":"AQ==","publicKeyId":"AQ==","usage":["KsefTokenEncryption","SymmetricKeyEncryption"],"validFrom":"2000-01-01T00:00:00Z","validTo":"2100-01-01T00:00:00Z"}]"#.utf8
     )
     static let authInit = Data(
         #"{"referenceNumber":"AUTH-REF-1","authenticationToken":{"token":"temp-jwt","validUntil":"2026-12-31T00:00:00Z"}}"#.utf8
     )
     static let authOK = Data(#"{"status":{"code":200,"description":"Uwierzytelnianie zakończone sukcesem"}}"#.utf8)
+    static let certificateAuthOK = Data("""
+    {"startDate":"2026-06-11T18:00:00.0154302+00:00",
+     "authenticationMethodInfo":{"category":{"code":"XadesSignature","rawCode":"XadesSignature",
+     "displayName":"Podpis XAdES"},"code":"xades.qualified-seal","displayName":"Pieczęć kwalifikowana"},
+     "status":{"code":200,"description":"Uwierzytelnianie zakończone sukcesem"}}
+    """.utf8)
     static let authPending = Data(#"{"status":{"code":100,"description":"Uwierzytelnianie w toku"}}"#.utf8)
     static let tokens = Data(
         #"{"accessToken":{"token":"ACCESS-JWT","validUntil":"2026-06-12T00:00:00Z"},"refreshToken":{"token":"REFRESH-JWT","validUntil":"2026-06-18T00:00:00Z"}}"#.utf8
@@ -96,7 +102,7 @@ private func routeSuccessfulAuth(on transport: MockTransport) {
     transport.routeOK("security/public-key-certificates", data: AuthFixtures.certificates)
     transport.routeOK("auth/ksef-token", data: AuthFixtures.authInit)
     transport.routeOK("auth/token/redeem", data: AuthFixtures.tokens)
-    transport.routeOK("auth/AUTH-REF-1", data: AuthFixtures.authOK)
+    transport.routeOK("auth/rev2/AUTH-REF-1", data: AuthFixtures.authOK)
 }
 
 /// Buduje usługę z zerowym odstępem odpytywania i testowym kluczem publicznym.
@@ -156,12 +162,17 @@ struct KSeFServiceAuthTests {
             CapturedTokenAuthRequest.self,
             from: try #require(initRequest.httpBody)
         )
+        #expect(body.publicKeyId == "AQ==")
         #expect(body.challenge == "20260611-CR-TEST")
         #expect(body.contextIdentifier.type == "Nip")
         #expect(body.contextIdentifier.value == "1111111111")
         let encrypted = try #require(Data(base64Encoded: body.encryptedToken))
         let decrypted = try #require(keys.decryptOAEPSHA256(encrypted))
         #expect(String(decoding: decrypted, as: UTF8.self) == "tok-abc|1781202877958")
+
+        let status = try #require(transport.request(matching: "auth/rev2/AUTH-REF-1"))
+        #expect(status.httpMethod == "GET")
+        #expect(status.value(forHTTPHeaderField: "Authorization") == "Bearer temp-jwt")
 
         // Redeem używa tokenu operacji uwierzytelnienia (Bearer).
         let redeemRequest = try #require(transport.request(matching: "auth/token/redeem"))
@@ -179,7 +190,7 @@ struct KSeFServiceAuthTests {
 
         // Dwa pierwsze odpytania zwracają "w toku", trzecie sukces.
         var statusCalls = 0
-        transport.route("auth/AUTH-REF-1") { _ in
+        transport.route("auth/rev2/AUTH-REF-1") { _ in
             statusCalls += 1
             return (200, statusCalls < 3 ? AuthFixtures.authPending : AuthFixtures.authOK)
         }
@@ -199,7 +210,7 @@ struct KSeFServiceAuthTests {
         transport.routeOK("security/public-key-certificates", data: AuthFixtures.certificates)
         transport.routeOK("auth/ksef-token", data: AuthFixtures.authInit)
         transport.routeOK(
-            "auth/AUTH-REF-1",
+            "auth/rev2/AUTH-REF-1",
             data: Data(#"{"status":{"code":450,"description":"Błędny token","details":["Nieprawidłowy token"]}}"#.utf8)
         )
 
@@ -231,7 +242,7 @@ struct KSeFServiceAuthTests {
         routes.routeOK("security/public-key-certificates", data: AuthFixtures.certificates)
         routes.routeOK("auth/ksef-token", data: AuthFixtures.authInit)
         routes.routeOK("auth/token/redeem", data: AuthFixtures.tokens)
-        routes.routeOK("auth/AUTH-REF-1", data: AuthFixtures.authOK)
+        routes.routeOK("auth/rev2/AUTH-REF-1", data: AuthFixtures.authOK)
         routes.route("auth/challenge") { _ in
             challengeCalls += 1
             if challengeCalls < 3 {
@@ -287,7 +298,7 @@ struct KSeFServiceAuthTests {
         transport.routeOK("auth/challenge", data: AuthFixtures.challenge)
         transport.routeOK(
             "security/public-key-certificates",
-            data: Data(#"[{"certificate":"RkFLRQ==","certificateId":"AQ==","publicKeyId":"AQ==","usage":["SymmetricKeyEncryption"],"validFrom":"2026-01-01T00:00:00Z","validTo":"2030-01-01T00:00:00Z"}]"#.utf8)
+            data: Data(#"[{"certificate":"RkFLRQ==","certificateId":"AQ==","publicKeyId":"AQ==","usage":["SymmetricKeyEncryption"],"validFrom":"2000-01-01T00:00:00Z","validTo":"2100-01-01T00:00:00Z"}]"#.utf8)
         )
         let service = makeService(transport: transport, keys: keys)
 
@@ -511,6 +522,7 @@ struct KSeFServiceSendTests {
             CapturedOpenSessionRequest.self,
             from: try #require(openRequest.httpBody)
         )
+        #expect(openBody.encryption.publicKeyId == "AQ==")
         #expect(openBody.formCode.systemCode == "FA (3)")
         let encryptedKey = try #require(Data(base64Encoded: openBody.encryption.encryptedSymmetricKey))
         let aesKey = try #require(keys.decryptOAEPSHA256(encryptedKey))
@@ -670,6 +682,7 @@ private struct CapturedTokenAuthRequest: Decodable {
     let challenge: String
     let contextIdentifier: ContextIdentifier
     let encryptedToken: String
+    let publicKeyId: String
 }
 
 private struct CapturedOpenSessionRequest: Decodable {
@@ -680,6 +693,7 @@ private struct CapturedOpenSessionRequest: Decodable {
     }
     struct Encryption: Decodable {
         let encryptedSymmetricKey: String
+        let publicKeyId: String
         let initializationVector: String
     }
     let formCode: FormCode

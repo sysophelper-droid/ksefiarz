@@ -79,7 +79,9 @@ Tests/KsefiarzCoreTests/          # Swift Testing — model, parser, usługa, kr
 - **Integracja z KSeF 2.0** — pełny, produkcyjny przepływ API v2
   (`api-test`/`api-demo`/`api.ksef.mf.gov.pl`): uwierzytelnienie certyfikatem
   lub tokenem, pobieranie faktur zakupowych (metadane + oryginalny XML),
-  wystawianie faktur w sesji interaktywnej z obowiązkowym szyfrowaniem AES-256-CBC.
+  wystawianie faktur w sesji interaktywnej lub wsadowej z szyfrowaniem
+  AES-256-CBC. Aplikacja dobiera aktualny klucz publiczny MF i odświeża
+  listę kluczy, gdy KSeF odrzuci wybrany klucz.
 - **Anonimowe pobranie pojedynczej faktury** — na liście zakupów pod „+”
   znajduje się akcja „Pobierz po numerze KSeF…”. Pozwala wciągnąć fakturę,
   która nie pojawiła się w zwykłej synchronizacji, po podaniu numeru KSeF,
@@ -153,8 +155,11 @@ Tests/KsefiarzCoreTests/          # Swift Testing — model, parser, usługa, kr
   zaszyfrowanym kluczem prywatnym (PKCS#8 `ENCRYPTED PRIVATE KEY`, PBES2 —
   PBKDF2 + AES-CBC) — aplikacja prosi wtedy o hasło do klucza.
   Aplikacja pilnuje ważności (ostrzeżenie 30 dni przed wygaśnięciem),
-  a przy niepowodzeniu loguje się zapasowo tokenem KSeF (tokeny mają
-  przestać działać z końcem 2026 r.).
+  a przy niepowodzeniu loguje się zapasowo tokenem KSeF. Tokeny utworzone
+  przed 1.01.2027 są ważne do 30.11.2027. Tokeny utworzone dotychczasową
+  metodą od 1.01 do 30.09.2027 są ważne przez 90 dni od utworzenia.
+  Nowe tokeny KSeF mogą być ważne do 365 dni od utworzenia lub wskazanej
+  daty rozpoczęcia ważności (domyślnie 90 dni, Dz.U. 2026 poz. 1771).
 - **Automatyczne odnowienie certyfikatów** — na ok. 30 dni przed końcem
   ważności aplikacja sama składa wniosek o nowy certyfikat (typ 1 i typ 2)
   i podmienia go w pęku kluczy, zanim stary przestanie działać. Odnowienie
@@ -371,6 +376,10 @@ Tests/KsefiarzCoreTests/          # Swift Testing — model, parser, usługa, kr
   bloki danych z nagłówkiem, parami metadanych (wymagana min. jedna — XSD),
   akapitami tekstu i prostą tabelą (nagłówki i wiersze rozdzielane znakiem |);
   element Zalacznik w XML, odczyt i podgląd w szczegółach faktury.
+  Z formularza i ze szczegółów faktura z załącznikiem trafia automatycznie
+  do osobnej sesji wsadowej. Kolejka offline wysyła w ten sposób zapisany
+  XML bez zmiany jego bajtów. Przy niepewnym wyniku faktura pozostaje
+  „w toku”, a synchronizacja sprawdza sesję bez ponownej wysyłki.
   ⚠️ Wystawianie faktur z załącznikiem wymaga wcześniejszego zgłoszenia
   w e-Urzędzie Skarbowym.
 - **Wysyłanie faktur e-mailem** — „Wyślij e-mailem” w szczegółach faktury

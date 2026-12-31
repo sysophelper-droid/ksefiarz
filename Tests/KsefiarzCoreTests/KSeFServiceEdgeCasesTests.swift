@@ -39,7 +39,7 @@ private func routeAuthSuccess_ksef(on transport: MockTransport) {
     transport.routeOK("security/public-key-certificates", data: AuthFixtures.certificates)
     transport.routeOK("auth/ksef-token", data: AuthFixtures.authInit)
     transport.routeOK("auth/token/redeem", data: AuthFixtures.tokens)
-    transport.routeOK("auth/AUTH-REF-1", data: AuthFixtures.authOK)
+    transport.routeOK("auth/rev2/AUTH-REF-1", data: AuthFixtures.authOK)
 }
 
 /// Poprawny szkic faktury (przechodzi walidację przed wysyłką).
@@ -154,7 +154,7 @@ struct KSeFErrorDescriptionTests {
         #expect(KSeFError.encryptionFailed("szczegóły").errorDescription
             == "Błąd kryptograficzny: szczegóły")
         #expect(KSeFError.noPublicKey.errorDescription
-            == "KSeF nie udostępnił certyfikatu klucza publicznego wymaganego do szyfrowania.")
+            == "KSeF nie udostępnił ważnego certyfikatu klucza publicznego do szyfrowania. Sprawdź datę i godzinę na komputerze.")
         #expect(KSeFError.authenticationFailed("odmowa").errorDescription
             == "Uwierzytelnienie w KSeF nie powiodło się: odmowa")
         #expect(KSeFError.authenticationTimeout.errorDescription
@@ -220,7 +220,7 @@ struct KSeFServiceEdgeCasesTests {
         transport.routeOK("security/public-key-certificates", data: AuthFixtures.certificates)
         transport.routeOK("auth/ksef-token", data: AuthFixtures.authInit)
         // Status uwierzytelnienia nigdy nie osiąga kodu 200 — polling się kończy.
-        transport.routeOK("auth/AUTH-REF-1", data: AuthFixtures.authPending)
+        transport.routeOK("auth/rev2/AUTH-REF-1", data: AuthFixtures.authPending)
 
         let service = makeService_ksef(transport: transport)
         service.pollInterval = 0.0005   // > 0 uruchamia gałąź uśpienia
@@ -294,7 +294,7 @@ struct KSeFServiceEdgeCasesTests {
         transport.routeOK("security/public-key-certificates", data: AuthFixtures.certificates)
         transport.routeOK("auth/ksef-token", data: AuthFixtures.authInit)
         transport.routeOK("auth/token/redeem", data: AuthFixtures.tokens)
-        transport.routeOK("auth/AUTH-REF-1", data: AuthFixtures.authOK)
+        transport.routeOK("auth/rev2/AUTH-REF-1", data: AuthFixtures.authOK)
 
         var challengeCalls = 0
         transport.route("auth/challenge") { _ in
@@ -361,7 +361,7 @@ struct KSeFCertificateServiceEdgeTests {
         transport.routeOK("security/public-key-certificates", data: AuthFixtures.certificates)
         transport.routeOK("auth/ksef-token", data: AuthFixtures.authInit)
         transport.routeOK("auth/token/redeem", data: AuthFixtures.tokens)
-        transport.routeOK("auth/AUTH-REF-1", data: AuthFixtures.authOK)
+        transport.routeOK("auth/rev2/AUTH-REF-1", data: AuthFixtures.authOK)
     }
 
     @Test("Dane podmiotu z kompletem pól budują wszystkie atrybuty DN (w tym 2.5.4.45)")

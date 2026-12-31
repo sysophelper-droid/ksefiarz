@@ -156,9 +156,9 @@ public struct NewInvoiceView: View {
     /// Wybrany tryb wystawienia — tryby offline tworzą dokument lokalnie
     /// z kodami QR i kolejką dosłania (termin zależny od trybu).
     @State private var issueMode: IssueMode = .online
-    /// Komunikat po automatycznym przejściu w tryb offline (brak sieci).
-    @State private var offlineInfoMessage: String?
-    @State private var offlineInfoTitle = "Faktura wystawiona offline"
+    /// Podsumowanie po automatycznym przejściu offline lub błędzie paczki.
+    @State private var completionInfoMessage: String?
+    @State private var completionInfoTitle = "Faktura wystawiona offline"
     @State private var showingTemplateName = false
     @State private var templateName = ""
 
@@ -566,7 +566,7 @@ public struct NewInvoiceView: View {
                             Label("Dodaj blok załącznika", systemImage: "paperclip")
                         }
                         if !attachments.isEmpty {
-                            Text("⚠️ Wystawianie faktur z załącznikiem wymaga wcześniejszego zgłoszenia w e-Urzędzie Skarbowym (wymóg KSeF 2.0). Każdy blok musi mieć co najmniej jedną parę metadanych.")
+                            Text("Fakturę z załącznikiem aplikacja wyśle w sesji wsadowej, także przy dosyłaniu offline. Wymaga to wcześniejszego zgłoszenia w e-Urzędzie Skarbowym. Każdy blok musi mieć co najmniej jedną parę metadanych.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -692,6 +692,7 @@ public struct NewInvoiceView: View {
                 }
             }
             .formStyle(.grouped)
+            .disabled(isSending)
 
             Divider()
 
@@ -700,6 +701,7 @@ public struct NewInvoiceView: View {
             // arkusz rozszerza się do pełnych podpisów zamiast je skracać.
             HStack {
                 Button("Anuluj", role: .cancel) { dismiss() }
+                    .disabled(isSending)
                     .keyboardShortcut(.cancelAction)
                     .fixedSize()
                 if !isCorrectionDocument {
@@ -742,6 +744,7 @@ public struct NewInvoiceView: View {
             }
             .padding()
         }
+        .interactiveDismissDisabled(isSending)
         .navigationTitle(formTitle)
         .frame(minWidth: 820, minHeight: 700)
         // Pozycja z załącznika 15 (ze słownika) podpowiada włączenie MPP;
@@ -826,15 +829,15 @@ public struct NewInvoiceView: View {
             Text(errorMessage ?? "")
         }
         .alert(
-            offlineInfoTitle,
+            completionInfoTitle,
             isPresented: Binding(
-                get: { offlineInfoMessage != nil },
-                set: { if !$0 { offlineInfoMessage = nil; onCompleted?(); dismiss() } }
+                get: { completionInfoMessage != nil },
+                set: { if !$0 { completionInfoMessage = nil; onCompleted?(); dismiss() } }
             )
         ) {
             Button("OK", role: .cancel) {}
         } message: {
-            Text(offlineInfoMessage ?? "")
+            Text(completionInfoMessage ?? "")
         }
     }
 
@@ -1088,6 +1091,10 @@ public struct NewInvoiceView: View {
     /// dokumentu już zapisanego w bazie (przy edycji własny numer faktury
     /// jest oczywiście dozwolony).
     private func validate() -> Bool {
+        if let editingInvoice, !editingInvoice.isLocalOnly || InvoiceSendEngine.isSending(editingInvoice) {
+            errorMessage = KSeFError.invoiceAlreadySubmitted.localizedDescription
+            return false
+        }
         validationErrors = InvoiceValidator.validate(draft, existingNumbers: existingNumbers())
         return validationErrors.isEmpty
     }
@@ -1108,7 +1115,8 @@ public struct NewInvoiceView: View {
     private func saveLocally() {
         guard validate() else { return }
         let xml = FA2XMLGenerator.generateXML(for: draft)
-        let invoice = persist(ksefId: nil, sessionReference: nil, xml: xml)
+        let invoice = persist(draft, xml: xml)
+        try? modelContext.save()
         onCreatedInvoice?(invoice)
         onCompleted?()
         dismiss()
@@ -1127,13 +1135,9 @@ public struct NewInvoiceView: View {
         guard validate() else { return }
         let xml = FA2XMLGenerator.generateXML(for: draft)
         let environment = KSeFEnvironment(rawValue: environmentRaw) ?? .test
-        let invoice = persist(
-            ksefId: nil,
-            sessionReference: nil,
-            submissionStatus: .offlinePending,
-            environmentRaw: environment.rawValue,
-            xml: xml
-        )
+        let invoice = persist(draft, xml: xml)
+        invoice.ksefSubmissionStatus = .offlinePending
+        invoice.ksefEnvironmentRaw = environment.rawValue
         invoice.isOfflineMode = true
         invoice.offlineReason = reason
         invoice.offlineHashBase64 = KSeFCrypto.sha256Base64(Data(xml.utf8))
@@ -1146,11 +1150,11 @@ public struct NewInvoiceView: View {
         let deadline = invoice.offlineSendDeadline
             .map { FA2Format.dateFormatter.string(from: $0) } ?? reason.deadlineDescription
         if automatic {
-            offlineInfoTitle = "Faktura wystawiona: \(reason.displayName)"
+            completionInfoTitle = "Faktura wystawiona: \(reason.displayName)"
             let source = reason == .offline24
                 ? "Brak połączenia z KSeF nie był potwierdzony aktywnym komunikatem MF, dlatego zastosowano offline24."
                 : "Aktywny komunikat Latarni MF potwierdził właściwy tryb i powiązał dokument ze zdarzeniem."
-            offlineInfoMessage = "Wysyłka online nie powiodła się, więc dokument został wystawiony offline. \(source) Zostanie dosłany automatycznie — termin: \(deadline). Na wydruku znajdą się wymagane kody QR."
+            completionInfoMessage = "Wysyłka online nie powiodła się, więc dokument został wystawiony offline. \(source) Zostanie dosłany automatycznie — termin: \(deadline). Na wydruku znajdą się wymagane kody QR."
         } else {
             onCompleted?()
             dismiss()
@@ -1168,7 +1172,7 @@ public struct NewInvoiceView: View {
     /// Wysyła fakturę do KSeF i zapisuje ją z nadanym numerem referencyjnym.
     @MainActor
     private func sendToKSeF() async {
-        guard validate() else { return }
+        guard !isSending, validate() else { return }
         guard !sellerNIP.isEmpty, !ksefToken.isEmpty || KSeFCertificateStore.shared.authenticationCertificate != nil else {
             errorMessage = KSeFError.missingCredentials.localizedDescription
             return
@@ -1180,29 +1184,25 @@ public struct NewInvoiceView: View {
         let service = KSeFService(environment: environment, nip: sellerNIP, authToken: ksefToken, certificate: KSeFCertificateStore.shared.authenticationCertificate)
 
         do {
-            let result = try await service.sendInvoice(draft)
-            let invoice = persist(
-                ksefId: result.ksefNumber,
-                sessionReference: result.sessionReferenceNumber,
-                invoiceReference: result.invoiceReferenceNumber,
-                submissionStatus: result.processingResult.status,
-                environmentRaw: environment.rawValue,
-                xml: result.xml
-            )
-            invoice.ksefStatusCode = result.processingResult.statusCode
-            invoice.ksefStatusDescription = result.processingResult.description
-            invoice.ksefLastCheckedAt = .now
-            invoice.ksefAcceptedAt = result.processingResult.acquisitionDate
+            let snapshot = draft
+            let invoice = try await InvoiceSendEngine.send(snapshot, existing: editingInvoice, using: service) { xml in
+                persist(snapshot, xml: xml)
+            }
             try? modelContext.save()
             // Przy numerze nadanym od razu próbujemy również zachować UPO.
             // Brak gotowego UPO nie blokuje wysyłki — automat ponowi próbę.
-            if result.ksefNumber != nil {
+            if invoice.ksefId != nil {
                 _ = try? await InvoiceSubmissionStatusEngine.refresh(invoice, using: service)
                 try? modelContext.save()
             }
             onCreatedInvoice?(invoice)
-            onCompleted?()
-            dismiss()
+            if invoice.isLocalOnly {
+                completionInfoTitle = "Faktura pozostała lokalna"
+                completionInfoMessage = invoice.ksefStatusDescription ?? "KSeF nie przyjął paczki."
+            } else {
+                onCompleted?()
+                dismiss()
+            }
         } catch {
             // Brak łączności z KSeF nie blokuje wystawienia: dokument
             // przechodzi w tryb wskazany przez aktywny komunikat MF, a przy
@@ -1215,55 +1215,18 @@ public struct NewInvoiceView: View {
         }
     }
 
-    /// Zapisuje szkic: aktualizuje edytowaną fakturę lub tworzy nową.
-    @discardableResult
-    private func persist(
-        ksefId: String?,
-        sessionReference: String?,
-        invoiceReference: String? = nil,
-        submissionStatus: KSeFSubmissionStatus? = nil,
-        environmentRaw: String = "",
-        xml: String
-    ) -> Invoice {
-        let invoice: Invoice
-        if let editing = editingInvoice {
-            update(
-                editing,
-                ksefId: ksefId,
-                sessionReference: sessionReference,
-                invoiceReference: invoiceReference,
-                submissionStatus: submissionStatus,
-                environmentRaw: environmentRaw,
-                xml: xml
-            )
-            invoice = editing
-        } else {
-            invoice = insertInvoice(
-                ksefId: ksefId,
-                sessionReference: sessionReference,
-                invoiceReference: invoiceReference,
-                submissionStatus: submissionStatus,
-                environmentRaw: environmentRaw,
-                xml: xml
-            )
+    /// Ten sam szkic jest podstawą XML i rekordu SwiftData, również gdy
+    /// wysyłka trwa dłużej. Zapis kontekstu następuje po nadaniu stanu.
+    private func persist(_ draft: InvoiceDraft, xml: String) -> Invoice {
+        if let editingInvoice {
+            update(editingInvoice, draft: draft, xml: xml)
+            return editingInvoice
         }
-        // Jawny zapis zamiast czekania na autosave: faktura (zwłaszcza
-        // z nadanym numerem KSeF) musi natychmiast trafić na dysk,
-        // a @Query list odświeża się dopiero przy zapisie kontekstu.
-        try? modelContext.save()
-        return invoice
+        return insertInvoice(draft, xml: xml)
     }
 
     /// Aktualizuje lokalnie zapisaną fakturę danymi z formularza.
-    private func update(
-        _ invoice: Invoice,
-        ksefId: String?,
-        sessionReference: String?,
-        invoiceReference: String?,
-        submissionStatus: KSeFSubmissionStatus?,
-        environmentRaw: String,
-        xml: String
-    ) {
+    private func update(_ invoice: Invoice, draft: InvoiceDraft, xml: String) {
         invoice.invoiceNumber = draft.invoiceNumber
         invoice.issueDate = draft.issueDate
         invoice.sellerName = draft.sellerName
@@ -1294,11 +1257,6 @@ public struct NewInvoiceView: View {
         invoice.attachmentJSON = draft.attachments.encodedJSON()
         invoice.exemptionBasis = draft.effectiveExemptionBasis
         invoice.rawXmlContent = xml
-        if let ksefId { invoice.ksefId = ksefId }
-        if let sessionReference { invoice.ksefSessionReference = sessionReference }
-        if let invoiceReference { invoice.ksefInvoiceReference = invoiceReference }
-        if let submissionStatus { invoice.ksefSubmissionStatus = submissionStatus }
-        if !environmentRaw.isEmpty { invoice.ksefEnvironmentRaw = environmentRaw }
         invoice.lines = draft.lines.enumerated().map { offset, line in
             InvoiceLine(
                 index: offset + 1,
@@ -1320,16 +1278,8 @@ public struct NewInvoiceView: View {
     }
 
     /// Zapisuje model SwiftData z bieżącego szkicu wraz z pozycjami.
-    private func insertInvoice(
-        ksefId: String?,
-        sessionReference: String?,
-        invoiceReference: String?,
-        submissionStatus: KSeFSubmissionStatus?,
-        environmentRaw: String,
-        xml: String
-    ) -> Invoice {
+    private func insertInvoice(_ draft: InvoiceDraft, xml: String) -> Invoice {
         let invoice = Invoice(
-            ksefId: ksefId,
             invoiceNumber: draft.invoiceNumber,
             issueDate: draft.issueDate,
             sellerName: draft.sellerName,
@@ -1350,10 +1300,6 @@ public struct NewInvoiceView: View {
             correctedInvoiceNumber: draft.correction?.originalNumber,
             correctedInvoiceKsefId: draft.correction?.originalKsefNumber,
             correctedInvoiceIssueDate: draft.correction?.originalIssueDate,
-            ksefSessionReference: sessionReference,
-            ksefInvoiceReference: invoiceReference,
-            ksefSubmissionStatus: submissionStatus,
-            ksefEnvironmentRaw: environmentRaw,
             notes: draft.notes,
             currency: draft.currency,
             exchangeRate: draft.exchangeRate,

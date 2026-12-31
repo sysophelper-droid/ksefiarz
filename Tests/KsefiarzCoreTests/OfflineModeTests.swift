@@ -224,7 +224,7 @@ struct KSeFServiceOfflineSendTests {
         transport.routeOK("security/public-key-certificates", data: AuthFixtures.certificates)
         transport.routeOK("auth/ksef-token", data: AuthFixtures.authInit)
         transport.routeOK("auth/token/redeem", data: AuthFixtures.tokens)
-        transport.routeOK("auth/AUTH-REF-1", data: AuthFixtures.authOK)
+        transport.routeOK("auth/rev2/AUTH-REF-1", data: AuthFixtures.authOK)
         transport.routeOK("sessions/online/SESS-1/invoices", data: Data(#"{"referenceNumber":"INV-REF-1"}"#.utf8))
         transport.routeOK("sessions/online/SESS-1/close", data: Data("{}".utf8))
         transport.routeOK(
