@@ -192,6 +192,7 @@ struct PaymentMatcherTests {
                 BankTransaction(date: .now, amount: 100, title: "FV/02 \(ksefId)"),
                 BankTransaction(date: .now, amount: 100, title: "1111 111111-202 70102-65ed02 180000-e7"),
                 BankTransaction(date: .now, amount: 100, title: "1111111111 20270102 65ED02180000 E7"),
+                BankTransaction(date: .now, amount: 100, title: "1111111111 20270102-65ED02180000-E7"),
                 BankTransaction(date: .now, amount: 100, title: "\(ksefId)|FV/02"),
                 BankTransaction(date: .now, amount: 100, title: "49114020040000330200112177 \(ksefId)"),
             ],
@@ -233,6 +234,7 @@ struct PaymentMatcherTests {
         let paid = makeInvoice(number: "FV/02", gross: 100, isPaid: true)
         paid.ksefId = ksefId
         let titles = [ksefId, "111 1111111-20 270102-65ED0218 0000-E7", "1 \(ksefId) 2027",
+                      "1111111111 20270102-65ED02180000-E7",
                       "49114020040000330200112177 \(ksefId)",
                       "1111111111-20270102-65ED02-180000-E7"]
         let proposals = PaymentMatcher.proposals(
@@ -269,6 +271,7 @@ struct PaymentMatcherTests {
         let titles = [
             collectiveID,
             "1111111111-I Z20 2607-65ED0218 0000-e7",
+            "1111111111 IZ202607-65ED02180000-E7",
             "49114020040000330200112177 \(collectiveID)",
             "/VAT/23,00/IDC/1111111111/INV/|\(collectiveID)/TXT/IZ/2026",
             "\(ksefId) \(collectiveID)",

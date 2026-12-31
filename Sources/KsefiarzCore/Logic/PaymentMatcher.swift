@@ -58,25 +58,29 @@ public enum PaymentMatcher {
         var numbers = Set<String>()
         var hasCollectiveID = false
         var otherText: [String] = []
+
+        func removingReferences(from text: String, matching pattern: Regex<(Substring, Substring)>) -> String {
+            guard text.utf8.count >= 32 else { return text }
+            return text.replacing(pattern) { match in
+                if match.1.hasPrefix("IZ") {
+                    hasCollectiveID = true
+                } else {
+                    numbers.insert(normalized(String(match.0)))
+                }
+                // Nie sklejaj fragmentów po obu stronach usuniętego numeru.
+                return "\n"
+            }
+        }
+
         // Najpierw pełny zapis. Inaczej sąsiadujący NRB wraz z początkiem
         // NIP mógłby zostać uznany za osobny identyfikator bez myślników.
-        let patterns = [
-            KSeFPaymentReference.identifierPattern,
-            #/[0-9]{10}(IZ[0-9]{6}|[2-9][0-9]{3}(?:0[1-9]|1[0-2])(?:0[1-9]|[12][0-9]|3[01]))[0-9A-F]{14}/#,
-        ]
+        // Gdy bank zastąpił część lub wszystkie myślniki spacjami, dodatkowo
+        // sprawdzamy zapis daty, by nie brać dowolnych 32 cyfr za numer KSeF.
+        let compactPattern = #/[0-9]{10}(IZ[0-9]{6}|[2-9][0-9]{3}(?:0[1-9]|1[0-2])(?:0[1-9]|[12][0-9]|3[01]))[0-9A-F]{14}/#
         for field in [transaction.title, transaction.counterparty] {
-            var remainder = field.filter { !$0.isWhitespace && $0 != "|" }.uppercased()
-            for pattern in patterns where remainder.utf8.count >= 32 {
-                remainder = remainder.replacing(pattern) { match in
-                    if match.1.hasPrefix("IZ") {
-                        hasCollectiveID = true
-                    } else {
-                        numbers.insert(normalized(String(match.0)))
-                    }
-                    // Nie sklejaj fragmentów po obu stronach usuniętego numeru.
-                    return "\n"
-                }
-            }
+            let compact = field.filter { !$0.isWhitespace && $0 != "|" }.uppercased()
+            let rest = removingReferences(from: compact, matching: KSeFPaymentReference.identifierPattern)
+            let remainder = removingReferences(from: rest.filter { $0 != "-" }, matching: compactPattern)
             otherText += remainder.split(separator: "\n").map { normalized(String($0)) }
         }
         return (numbers, hasCollectiveID, otherText)
