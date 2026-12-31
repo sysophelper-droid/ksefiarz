@@ -54,6 +54,9 @@ public struct NewInvoiceView: View {
     @State private var lines: [InvoiceLineDraft] = [InvoiceLineDraft()]
     @State private var notes = ""
     @State private var invoiceType = "VAT"
+    /// Rodzaj wczytany z dokumentu źródłowego (edycja, korekta, szablon) —
+    /// taka zmiana `invoiceType` nie może czyścić właśnie wczytanych pól.
+    @State private var loadedInvoiceType: String?
     @State private var currency = "PLN"
     @State private var exchangeRate = 0.0
     @State private var splitPayment = false
@@ -309,6 +312,13 @@ public struct NewInvoiceView: View {
             exemptionBasis: VATExemptionBasis(kind: exemptionKind, text: exemptionText).normalized,
             correction: correctionInfo
         )
+    }
+
+    /// Ustawia rodzaj z dokumentu źródłowego. `onChange` uruchamia się tylko
+    /// przy faktycznej zmianie wartości, więc tylko wtedy ją oznaczamy.
+    private func loadInvoiceType(_ type: String) {
+        if type != invoiceType { loadedInvoiceType = type }
+        invoiceType = type
     }
 
     /// Wypełnia podstawę zwolnienia danymi dokumentu źródłowego, a gdy ich
@@ -741,8 +751,13 @@ public struct NewInvoiceView: View {
         }
         // Zmiana rodzaju dokumentu przegenerowuje numer (każdy rodzaj ma
         // własną serię), ale nie nadpisuje numeru wpisanego ręcznie.
-        .onChange(of: invoiceType) { oldType, _ in
-            if isRR {
+        .onChange(of: invoiceType) { oldType, newType in
+            let comesFromDocument = loadedInvoiceType == newType
+            loadedInvoiceType = nil
+            if comesFromDocument {
+                // Dane pochodzą z dokumentu: rachunek rolnika, forma płatności
+                // i stawki zostają bez zmian.
+            } else if isRR {
                 paymentForm = .transfer
                 paymentBankAccount = ""
                 attachments = []
@@ -750,8 +765,6 @@ public struct NewInvoiceView: View {
                 marginProcedure = ""
                 // FA_RR(1) nie ma adnotacji P_17 — tryby się wykluczają.
                 isSelfInvoicing = false
-                // Dokument RR wczytany do edycji/korekty zachowuje własną
-                // stawkę zwrotu (np. historyczne 6,5%).
                 for index in lines.indices {
                     if !lines[index].vatRate.isFlatRateRefund { lines[index].vatRate = .rr }
                     lines[index].ossRate = nil
@@ -854,7 +867,7 @@ public struct NewInvoiceView: View {
         guard let initial = initialDraft, buyerName.isEmpty else { return }
         invoiceNumber = initial.invoiceNumber
         issueDate = initial.issueDate
-        invoiceType = initial.invoiceType
+        loadInvoiceType(initial.invoiceType)
         isSelfInvoicing = initial.isSelfInvoicing
         if initial.isRR || initial.isSelfInvoicing {
             // W szkicu sprzedawcą jest kontrahent (rolnik/dostawca) —
@@ -900,7 +913,7 @@ public struct NewInvoiceView: View {
         guard let editing = editingInvoice, invoiceNumber.isEmpty else { return }
         invoiceNumber = editing.invoiceNumber
         issueDate = editing.issueDate
-        invoiceType = InvoiceDraft.baseType(for: editing.documentTypeRaw)
+        loadInvoiceType(InvoiceDraft.baseType(for: editing.documentTypeRaw))
         isSelfInvoicing = editing.isSelfInvoicing && !editing.isRR
         // Dokumenty z zamianą ról (RR, samofaktura) trzymają kontrahenta
         // po stronie sprzedawcy.
@@ -953,7 +966,7 @@ public struct NewInvoiceView: View {
     /// Typ oryginału decyduje o rodzaju korekty (ZAL→KOR_ZAL, ROZ→KOR_ROZ).
     private func prefillFromCorrectedInvoice() {
         guard let original = correctingInvoice, buyerName.isEmpty else { return }
-        invoiceType = InvoiceDraft.baseType(for: original.documentTypeRaw)
+        loadInvoiceType(InvoiceDraft.baseType(for: original.documentTypeRaw))
         // Korekta samofaktury pozostaje samofakturą (adnotacja P_17
         // i role stron jak w dokumencie pierwotnym). Sprzedaż z adnotacją
         // samofakturowania korygujemy już jako zwykłą własną korektę.
