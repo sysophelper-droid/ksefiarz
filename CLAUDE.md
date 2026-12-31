@@ -127,11 +127,15 @@ przez `AppSettingsKeys` (@AppStorage). Pełna mapa modułów → `ARCHITECTURE.m
    docs CIRFMF/ksef-docs) — nie zgaduj pól. Szczegóły w `ARCHITECTURE.md`.
 3. Po zmianach widocznych dla użytkownika: `./Scripts/build-app.sh`,
    `pkill -x Ksefiarz; open dist/Ksefiarz.app` (użytkownik pracuje na bundlu).
+   Każde wydanie dla użytkownika podbija drugą cyfrę wersji (1.1 → 1.2)
+   i numer builda w `Scripts/build-app.sh` (`CFBundleShortVersionString`,
+   `CFBundleVersion`).
 4. Aktualizuj `README.md` (funkcje, lokalizacje danych) przy zmianach
    funkcjonalnych, a `todo.md` przy domykaniu/dodawaniu zadań. Nową wiedzę
    o module/API dopisuj do `ARCHITECTURE.md`, a nie do tego pliku.
 5. **Transparentność autorstwa**: pod każdym review na PR (także
    automatycznym) podpisuj się jako **Klaudiusz**; w każdym commicie ze
-   swoimi zmianami dodaj stopkę współautorstwa
-   `Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>`.
+   swoimi zmianami dodaj stopkę współautorstwa z nazwą modelu, który
+   faktycznie pracował, obecnie
+   `Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>`.
    (Analogiczna zasada dla Codexa jest w `AGENTS.md`.)

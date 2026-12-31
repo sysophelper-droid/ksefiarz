@@ -127,6 +127,9 @@ przez `AppSettingsKeys` (@AppStorage). Pełna mapa modułów → `ARCHITECTURE.m
    docs CIRFMF/ksef-docs) — nie zgaduj pól. Szczegóły w `ARCHITECTURE.md`.
 3. Po zmianach widocznych dla użytkownika: `./Scripts/build-app.sh`,
    `pkill -x Ksefiarz; open dist/Ksefiarz.app` (użytkownik pracuje na bundlu).
+   Każde wydanie dla użytkownika podbija drugą cyfrę wersji (1.1 → 1.2)
+   i numer builda w `Scripts/build-app.sh` (`CFBundleShortVersionString`,
+   `CFBundleVersion`).
 4. Aktualizuj `README.md` (funkcje, lokalizacje danych) przy zmianach
    funkcjonalnych, a `todo.md` przy domykaniu/dodawaniu zadań. Nową wiedzę
    o module/API dopisuj do `ARCHITECTURE.md`, a nie do tego pliku.
