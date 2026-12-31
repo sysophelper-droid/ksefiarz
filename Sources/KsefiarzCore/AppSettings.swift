@@ -96,10 +96,19 @@ public enum AppSettingsKeys {
     public static let notifyDeadlines = "ksef.notifyDeadlines"
     /// Pamięć doręczonych powiadomień o terminach (klucze z datą — dedup).
     public static let deadlineNotifiedKeys = "ksef.deadlineNotifiedKeys"
-    /// JPK_V7M: czterocyfrowy kod urzędu skarbowego (KodUrzedu).
+    /// JPK_V7M, JPK_FA i JPK_EWP: czterocyfrowy kod urzędu skarbowego (KodUrzedu).
     public static let jpkTaxOfficeCode = "jpk.kodUrzedu"
-    /// JPK_V7M: adres e-mail podatnika (Podmiot1/Email).
+    /// JPK_V7M i JPK_EWP: adres e-mail podatnika (Podmiot1/Email).
     public static let jpkEmail = "jpk.email"
+    /// JPK_EWP: rodzaj podatnika (rawValue `JPKEWPOptions.SubjectKind`),
+    /// dane osoby fizycznej wymagane przez XSD (data urodzenia jako
+    /// RRRR-MM-DD) i znacznik kasowego PIT. Kod urzędu i e-mail są wspólne
+    /// z JPK_V7 (`jpk.kodUrzedu`, `jpk.email`).
+    public static let jpkEWPSubjectKind = "jpk.ewp.podmiot"
+    public static let jpkEWPFirstName = "jpk.ewp.imie"
+    public static let jpkEWPLastName = "jpk.ewp.nazwisko"
+    public static let jpkEWPBirthDate = "jpk.ewp.dataUrodzenia"
+    public static let jpkEWPCashMethod = "jpk.ewp.kasowyPIT"
     /// JPK_FA (na żądanie): adres strukturalny podmiotu (etd:TAdresPolski1) —
     /// XSD wymaga osobnych pól, których nie da się wyprowadzić
     /// z jednolinijkowego adresu z Ustawień.
