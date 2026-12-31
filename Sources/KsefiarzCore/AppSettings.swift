@@ -28,6 +28,10 @@ public enum AppSettingsKeys {
     public static let vatSettlementCycle = "ksef.vatSettlementCycle"
     /// Czy firma jest czynnym podatnikiem VAT (terminy JPK/VAT i prognoza).
     public static let isActiveVATPayer = "ksef.isActiveVATPayer"
+    /// Domyślna podstawa zwolnienia z VAT podstawiana na fakturach z pozycją
+    /// „zw”: rodzaj (rawValue `VATExemptionBasis.Kind`) i treść przepisu.
+    public static let exemptionBasisKind = "invoice.exemptionBasis.kind"
+    public static let exemptionBasisText = "invoice.exemptionBasis.text"
     /// Czy wydruki własnych faktur mają używać brandingu firmy.
     public static let pdfBrandingEnabled = "pdf.branding.enabled"
     /// Logo firmy jako znormalizowany PNG zakodowany Base64.
@@ -96,10 +100,19 @@ public enum AppSettingsKeys {
     public static let notifyDeadlines = "ksef.notifyDeadlines"
     /// Pamięć doręczonych powiadomień o terminach (klucze z datą — dedup).
     public static let deadlineNotifiedKeys = "ksef.deadlineNotifiedKeys"
-    /// JPK_V7M: czterocyfrowy kod urzędu skarbowego (KodUrzedu).
+    /// JPK_V7M, JPK_FA i JPK_EWP: czterocyfrowy kod urzędu skarbowego (KodUrzedu).
     public static let jpkTaxOfficeCode = "jpk.kodUrzedu"
-    /// JPK_V7M: adres e-mail podatnika (Podmiot1/Email).
+    /// JPK_V7M i JPK_EWP: adres e-mail podatnika (Podmiot1/Email).
     public static let jpkEmail = "jpk.email"
+    /// JPK_EWP: rodzaj podatnika (rawValue `JPKEWPOptions.SubjectKind`),
+    /// dane osoby fizycznej wymagane przez XSD (data urodzenia jako
+    /// RRRR-MM-DD) i znacznik kasowego PIT. Kod urzędu i e-mail są wspólne
+    /// z JPK_V7 (`jpk.kodUrzedu`, `jpk.email`).
+    public static let jpkEWPSubjectKind = "jpk.ewp.podmiot"
+    public static let jpkEWPFirstName = "jpk.ewp.imie"
+    public static let jpkEWPLastName = "jpk.ewp.nazwisko"
+    public static let jpkEWPBirthDate = "jpk.ewp.dataUrodzenia"
+    public static let jpkEWPCashMethod = "jpk.ewp.kasowyPIT"
     /// JPK_FA (na żądanie): adres strukturalny podmiotu (etd:TAdresPolski1) —
     /// XSD wymaga osobnych pól, których nie da się wyprowadzić
     /// z jednolinijkowego adresu z Ustawień.
@@ -111,8 +124,9 @@ public enum AppSettingsKeys {
     public static let jpkFANrLokalu = "jpk.fa.nrLokalu"
     public static let jpkFAMiejscowosc = "jpk.fa.miejscowosc"
     public static let jpkFAKodPocztowy = "jpk.fa.kodPocztowy"
-    /// Wezwania do zapłaty: roczna stopa odsetek za opóźnienie (%) —
-    /// domyślnie odsetki ustawowe za opóźnienie w transakcjach handlowych.
+    /// Wezwania do zapłaty: WŁASNA roczna stopa odsetek (%), np. umowna.
+    /// Brak wartości = stawki ustawowe z `StatutoryInterestRates`; nie wolno
+    /// zapisywać tu wartości domyślnej, bo wyłączyłaby tryb automatyczny.
     public static let demandInterestRate = "demand.interestRate"
     /// Wezwania do zapłaty: termin zapłaty z wezwania (dni).
     public static let demandPaymentDays = "demand.paymentDays"

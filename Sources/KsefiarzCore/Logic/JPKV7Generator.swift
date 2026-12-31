@@ -173,6 +173,10 @@ public struct JPKV7Result: Sendable {
 /// - VAT RR według osobnej polityki art. 116: okres pełnej zapłaty/zwrotu,
 ///   oznaczenie VAT_RR i K_42/K_43 po stronie podatku naliczonego nabywcy,
 /// - pozycje OSS (P_12_XII) pominięte — rozliczane w procedurze unijnej OSS,
+/// - stawki, dla których ani schemat, ani broszura MF nie wskazują pola po
+///   stronie sprzedawcy (krajowe „oo”, ryczałt taksówek 4%/3%, 6,5%, stawka
+///   nierozpoznana), nie są ujmowane w kwotach — ostrzeżenie podaje sumy do
+///   ręcznego ujęcia zamiast cichego zaliczenia do stawki podstawowej,
 /// - faktury bez pozycji traktowane jak sprzedaż ze stawką podstawową.
 public enum JPKV7Generator {
 
@@ -182,17 +186,38 @@ public enum JPKV7Generator {
     /// Sumy sprzedaży jednej faktury per pole ewidencji (w PLN).
     struct SalesBuckets {
         var k10 = 0.0   // zwolnione
-        var k13 = 0.0   // stawka 0%
+        var k11 = 0.0   // poza terytorium kraju (łącznie z K_12)
+        var k12 = 0.0   // w tym usługi z art. 100 ust. 1 pkt 4
+        var k13 = 0.0   // krajowa stawka 0%
         var k15 = 0.0; var k16 = 0.0   // 5% netto / VAT
-        var k17 = 0.0; var k18 = 0.0   // 8%
-        var k19 = 0.0; var k20 = 0.0   // 23%
+        var k17 = 0.0; var k18 = 0.0   // 8% i 7%
+        var k19 = 0.0; var k20 = 0.0   // 23% i 22%
+        var k21 = 0.0   // wewnątrzwspólnotowa dostawa towarów
+        var k22 = 0.0   // eksport towarów
         var gtu: Set<String> = []
         var procedures: Set<String> = []
         var skippedOSS = false
 
-        var net: Double { k10 + k13 + k15 + k17 + k19 }
+        /// Podstawa łącznie (jak P_37). K_12 jest częścią K_11, więc nie
+        /// jest doliczane drugi raz.
+        var net: Double { k10 + k11 + k13 + k15 + k17 + k19 + k21 + k22 }
         var vat: Double { k16 + k18 + k20 }
         var isEmpty: Bool { net == 0 && vat == 0 }
+    }
+
+    /// Kwoty pozycji, dla których źródła MF nie wskazują pola ewidencji —
+    /// sumowane per przyczyna, żeby ostrzeżenie padło raz na fakturę.
+    struct UnassignedAmounts {
+        private(set) var entries: [(reason: String, net: Double, vat: Double)] = []
+
+        mutating func add(net: Double, vat: Double, reason: String) {
+            if let index = entries.firstIndex(where: { $0.reason == reason }) {
+                entries[index].net += net
+                entries[index].vat += vat
+            } else {
+                entries.append((reason, net, vat))
+            }
+        }
     }
 
     /// Zakup zakwalifikowany do ewidencji wraz z właściwą datą podatkową.
@@ -464,6 +489,8 @@ public enum JPKV7Generator {
     /// i oznaczenia procedur z pozycji.
     static func salesBuckets(for invoice: Invoice, warnings: inout [String]) -> SalesBuckets {
         var buckets = SalesBuckets()
+        var unassigned = UnassignedAmounts()
+        var hasUnspecifiedOutsideCountry = false
 
         if invoice.sortedLines.isEmpty {
             // Tryb uproszczony bez pozycji — całość jak stawka podstawowa.
@@ -481,22 +508,27 @@ public enum JPKV7Generator {
             }
             let net = amountInPLN(line.netAmount, invoice: invoice, warnings: &warnings)
             let vat = amountInPLN(line.vatAmount, invoice: invoice, warnings: &warnings)
-            switch VATRate(rawValue: line.vatRate) {
+            switch VATRate(stored: line.vatRate) {
             case .exempt: buckets.k10 += net
+            case .outsideCountry: buckets.k11 += net
+            case .outsideCountryEUService: buckets.k11 += net; buckets.k12 += net
+            case .outsideCountryUnspecified:
+                buckets.k11 += net
+                hasUnspecifiedOutsideCountry = true
             case .zero: buckets.k13 += net
             case .reducedSecond: buckets.k15 += net; buckets.k16 += vat
-            case .reducedFirst: buckets.k17 += net; buckets.k18 += vat
-            case .standard: buckets.k19 += net; buckets.k20 += vat
-            case .rr, .rrHistorical:
-                buckets.k19 += net; buckets.k20 += vat
-                warnings.append(
-                    "Faktura \(invoice.invoiceNumber): stawka VAT RR na dokumencie sprzedażowym wykazana jako podstawowa."
-                )
-            case nil:
-                buckets.k19 += net; buckets.k20 += vat
-                warnings.append(
-                    "Faktura \(invoice.invoiceNumber): nieznana stawka „\(line.vatRate)” wykazana jako podstawowa."
-                )
+            case .reducedFirst, .rr: buckets.k17 += net; buckets.k18 += vat
+            case .standard, .standardHistorical: buckets.k19 += net; buckets.k20 += vat
+            case .zeroIntraCommunity: buckets.k21 += net
+            case .zeroExport: buckets.k22 += net
+            case .reverseCharge:
+                unassigned.add(net: net, vat: vat, reason: "krajowe odwrotne obciążenie („oo”) — podatek rozlicza nabywca, a schemat i broszura JPK_VAT nie wskazują pola dla sprzedawcy")
+            case .taxiFlatRate, .taxiFlatRateStatutory:
+                unassigned.add(net: net, vat: vat, reason: "stawka \(line.vatRate)% (ryczałt taksówek, art. 114 ustawy o VAT) jest rozliczana w skróconej deklaracji i nie ma pola w JPK_V7")
+            case .rrHistorical:
+                unassigned.add(net: net, vat: vat, reason: "stawka VAT RR (6,5%) nie występuje na dokumencie sprzedażowym")
+            case .unrecognized:
+                unassigned.add(net: net, vat: vat, reason: "nieznana stawka „\(line.vatRate)”")
             }
             let gtu = line.gtu.trimmingCharacters(in: .whitespaces).uppercased()
             if !gtu.isEmpty {
@@ -505,6 +537,17 @@ public enum JPKV7Generator {
             }
             let procedure = line.procedure.trimmingCharacters(in: .whitespaces).uppercased()
             if procedureCodes.contains(procedure) { buckets.procedures.insert(procedure) }
+        }
+
+        for entry in unassigned.entries {
+            warnings.append(
+                "Faktura \(invoice.invoiceNumber): \(entry.reason). Kwoty netto \(amount(entry.net)) zł i VAT \(amount(entry.vat)) zł nie ujęto w polach K_ ani w deklaracji — uzupełnij je ręcznie."
+            )
+        }
+        if hasUnspecifiedOutsideCountry {
+            warnings.append(
+                "Faktura \(invoice.invoiceNumber): stawka „np” nie rozróżnia usług z art. 100 ust. 1 pkt 4 ustawy — kwotę wykazano w K_11; jeśli to usługa dla podatnika z UE, uzupełnij także K_12."
+            )
         }
 
         // Procedura marży → znacznik MR_T / MR_UZ.
@@ -544,6 +587,8 @@ public enum JPKV7Generator {
             xml += "      <\(code)>1</\(code)>\n"
         }
         if buckets.k10 != 0 { xml += "      <K_10>\(amount(buckets.k10))</K_10>\n" }
+        if buckets.k11 != 0 { xml += "      <K_11>\(amount(buckets.k11))</K_11>\n" }
+        if buckets.k12 != 0 { xml += "      <K_12>\(amount(buckets.k12))</K_12>\n" }
         if buckets.k13 != 0 { xml += "      <K_13>\(amount(buckets.k13))</K_13>\n" }
         if buckets.k15 != 0 || buckets.k16 != 0 {
             xml += "      <K_15>\(amount(buckets.k15))</K_15>\n"
@@ -557,6 +602,8 @@ public enum JPKV7Generator {
             xml += "      <K_19>\(amount(buckets.k19))</K_19>\n"
             xml += "      <K_20>\(amount(buckets.k20))</K_20>\n"
         }
+        if buckets.k21 != 0 { xml += "      <K_21>\(amount(buckets.k21))</K_21>\n" }
+        if buckets.k22 != 0 { xml += "      <K_22>\(amount(buckets.k22))</K_22>\n" }
         // Procedura marży: dodatkowo wartość sprzedaży brutto.
         if !invoice.marginProcedureRaw.isEmpty {
             let gross = amountInPLN(invoice.grossAmount, invoice: invoice, warnings: &warnings)
@@ -622,17 +669,22 @@ public enum JPKV7Generator {
         for invoice in sales {
             var scratch: [String] = [] // ostrzeżenia już zebrane przy wierszach
             let buckets = salesBuckets(for: invoice, warnings: &scratch)
-            total.k10 += buckets.k10; total.k13 += buckets.k13
+            total.k10 += buckets.k10; total.k11 += buckets.k11
+            total.k12 += buckets.k12; total.k13 += buckets.k13
             total.k15 += buckets.k15; total.k16 += buckets.k16
             total.k17 += buckets.k17; total.k18 += buckets.k18
             total.k19 += buckets.k19; total.k20 += buckets.k20
+            total.k21 += buckets.k21; total.k22 += buckets.k22
         }
         let p10 = zl(total.k10)
+        let p11 = zl(total.k11); let p12 = zl(total.k12)
         let p13 = zl(total.k13)
         let p15 = zl(total.k15); let p16 = zl(total.k16)
         let p17 = zl(total.k17); let p18 = zl(total.k18)
         let p19 = zl(total.k19); let p20 = zl(total.k20)
-        let p37 = p10 + p13 + p15 + p17 + p19
+        let p21 = zl(total.k21); let p22 = zl(total.k22)
+        // P_12 jest częścią P_11 — do P_37 wchodzi tylko P_11.
+        let p37 = p10 + p11 + p13 + p15 + p17 + p19 + p21 + p22
         let p38 = p16 + p18 + p20
         let p42 = zl(purchasesNet); let p43 = zl(purchasesVAT)
         let p48 = options.previousExcess + p43
@@ -641,9 +693,10 @@ public enum JPKV7Generator {
 
         var positions = ""
         if p10 != 0 { positions += "        <P_10>\(p10)</P_10>\n" }
-        // Sekwencja P_11–P_20: elementy wymagane razem (zera dozwolone).
-        if p13 != 0 || p15 != 0 || p16 != 0 || p17 != 0 || p18 != 0 || p19 != 0 || p20 != 0 {
-            positions += "        <P_11>0</P_11>\n"
+        // Pary P_11/P_12, P_13, P_15/P_16… emitujemy razem (zera dozwolone).
+        if p11 != 0 || p12 != 0 || p13 != 0 || p15 != 0 || p16 != 0 || p17 != 0 || p18 != 0 || p19 != 0 || p20 != 0 {
+            positions += "        <P_11>\(p11)</P_11>\n"
+            if p12 != 0 { positions += "        <P_12>\(p12)</P_12>\n" }
             positions += "        <P_13>\(p13)</P_13>\n"
             positions += "        <P_15>\(p15)</P_15>\n"
             positions += "        <P_16>\(p16)</P_16>\n"
@@ -652,6 +705,8 @@ public enum JPKV7Generator {
             positions += "        <P_19>\(p19)</P_19>\n"
             positions += "        <P_20>\(p20)</P_20>\n"
         }
+        if p21 != 0 { positions += "        <P_21>\(p21)</P_21>\n" }
+        if p22 != 0 { positions += "        <P_22>\(p22)</P_22>\n" }
         positions += "        <P_37>\(p37)</P_37>\n"
         positions += "        <P_38>\(p38)</P_38>\n"
         if options.previousExcess != 0 {

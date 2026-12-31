@@ -1,5 +1,12 @@
 import Foundation
 
+/// Tekst w kolejności czytania. Dodatkowe odczyty tego samego obszaru
+/// służą wyłącznie do sprawdzenia kwot. Warstwa tekstowa PDF ich nie ma.
+struct InvoiceOCRLine: Sendable {
+    let text: String
+    var alternatives: [String] = []
+}
+
 /// Pola faktury rozpoznane z tekstu OCR skanu/PDF — wszystkie opcjonalne
 /// (`nil` = nie rozpoznano; pole formularza pozostaje nietknięte).
 /// OCR jest heurystyczny: wynik zawsze wymaga weryfikacji użytkownika.
@@ -15,6 +22,8 @@ public struct InvoiceOCRExtraction: Equatable, Sendable {
     public var netAmount: Double?
     public var vatAmount: Double?
     public var grossAmount: Double?
+    /// Odczyty były niepełne lub sprzeczne. Kwoty szkicu zostają bez zmian.
+    public internal(set) var amountsNeedReview = false
     public var currency: String?
     /// Rachunek sprzedawcy (26-cyfrowy NRB z poprawną sumą kontrolną).
     public var bankAccount: String?
@@ -53,7 +62,7 @@ public struct InvoiceOCRExtraction: Equatable, Sendable {
 
     /// Nic nie rozpoznano.
     public var isEmpty: Bool {
-        self == InvoiceOCRExtraction()
+        recognizedFieldNames.isEmpty
     }
 
     /// Kwoty netto i VAT wyprowadzone z rozpoznanych wartości.
@@ -64,6 +73,7 @@ public struct InvoiceOCRExtraction: Equatable, Sendable {
     /// ujemny wynik odejmowania (brutto = saldo) nie jest ufany.
     /// Samo brutto (np. paragon) trafia w całości do netto z VAT = 0.
     public func resolvedAmounts() -> (net: Double, vat: Double)? {
+        guard !amountsNeedReview else { return nil }
         func rounded(_ value: Double) -> Double { (value * 100).rounded() / 100 }
         switch (netAmount, vatAmount, grossAmount) {
         case let (net?, vat?, _):
@@ -143,9 +153,12 @@ public enum InvoiceOCRParser {
     ///   - ownNIP: NIP firmy użytkownika (nabywcy) — pomijany przy
     ///     wyborze NIP sprzedawcy.
     public static func parse(lines rawLines: [String], ownNIP: String? = nil) -> InvoiceOCRExtraction {
-        let lines = rawLines
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
+        parse(recognizedLines: rawLines.map { InvoiceOCRLine(text: $0) }, ownNIP: ownNIP)
+    }
+
+    static func parse(recognizedLines: [InvoiceOCRLine], ownNIP: String? = nil) -> InvoiceOCRExtraction {
+        let recognized = recognizedLines.filter { $0.text.contains(where: { !$0.isWhitespace }) }
+        let lines = recognized.map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) }
         guard !lines.isEmpty else { return InvoiceOCRExtraction() }
         let folded = lines.map(normalized)
 
@@ -153,7 +166,11 @@ public enum InvoiceOCRParser {
         extraction.documentNumber = documentNumber(lines: lines, folded: folded)
         parseDates(into: &extraction, lines: lines, folded: folded)
         parseSeller(into: &extraction, lines: lines, folded: folded, ownNIP: ownNIP)
-        parseAmounts(into: &extraction, lines: lines, folded: folded)
+        do {
+            try parseAmounts(into: &extraction, lines: recognized, folded: folded)
+        } catch {
+            extraction.amountsNeedReview = true
+        }
         extraction.currency = currency(lines: lines)
         extraction.bankAccount = bankAccount(lines: lines, folded: folded)
         extraction.paymentForm = paymentForm(lines: lines, folded: folded)
@@ -524,89 +541,154 @@ public enum InvoiceOCRParser {
 
     // MARK: - Kwoty
 
-    /// Kwota z separatorem dziesiętnym (przecinek/kropka, 2 miejsca)
-    /// i opcjonalnymi separatorami tysięcy (spacja, twarda spacja, kropka).
-    /// Wyklucza fragmenty dat, dłuższych liczb i stawek procentowych.
-    private static let amountRegex = try? NSRegularExpression(
-        pattern: #"(?<![\d,.])(\d{1,3}(?:[ \x{00A0}.]\d{3})+|\d+)[,.](\d{2})(?!\s*%|[.,]?\d)"#
-    )
+    /// Wymagamy pełnej kwoty z dwoma cyframi po separatorze. Kropki tysięcy
+    /// są dozwolone tylko przed przecinkiem dziesiętnym.
+    private static let amountRegex: NSRegularExpression? = {
+        let groupedBySpaces = #"[0-9]{1,3}(?:[ \x{00A0}\x{202F}][0-9]{3})+"#
+        let groupedByDots = #"[0-9]{1,3}(?:\.[0-9]{3})+(?=,)"#
+        let currency = (currencyCodes + ["zł", "zl"]).joined(separator: "|")
+        return try? NSRegularExpression(
+            pattern: #"(?<![\p{L}\d.,+−-])(\#(groupedBySpaces)|\#(groupedByDots)|[0-9]+)[,.]([0-9]{2})(?=$|[\s;|]|(?:\#(currency))\b)"#,
+            options: [.caseInsensitive]
+        )
+    }()
 
-    /// Wszystkie kwoty w linii, w kolejności występowania.
-    static func amounts(in text: String) -> [Double] {
-        guard let regex = amountRegex else { return [] }
-        let ns = text as NSString
-        return regex.matches(in: text, range: NSRange(location: 0, length: ns.length)).compactMap { match in
-            let integerPart = ns.substring(with: match.range(at: 1))
-                .replacingOccurrences(of: " ", with: "")
-                .replacingOccurrences(of: "\u{00A0}", with: "")
-                .replacingOccurrences(of: ".", with: "")
+    private enum AmountError: Error { case ambiguous }
+
+    /// Nie wolno wyciąć poprawnie wyglądającej końcówki z „12O3,00”
+    /// albo „123 0,00”. Poza kwotami i stawką nie mogą zostać inne cyfry.
+    private static func readAmounts(_ text: String) throws -> [Double] {
+        let line = text.replacingOccurrences(
+            of: #"\b[0-9]+(?:[.,][0-9]+)?\s*%"#, with: " ", options: .regularExpression
+        )
+        guard line.contains(where: \.isNumber) else { return [] }
+        guard let regex = amountRegex else { throw AmountError.ambiguous }
+        let ns = line as NSString
+        let range = NSRange(location: 0, length: ns.length)
+        let remainder = regex.stringByReplacingMatches(in: line, range: range, withTemplate: "")
+        guard !remainder.contains(where: \.isNumber) else { throw AmountError.ambiguous }
+        return try regex.matches(in: line, range: range).map { match in
+            let integer = ns.substring(with: match.range(at: 1)).filter(\.isNumber)
             let fraction = ns.substring(with: match.range(at: 2))
-            return Double("\(integerPart).\(fraction)")
+            guard let value = Double("\(integer).\(fraction)"), value.isFinite else { throw AmountError.ambiguous }
+            return value
         }
     }
+
+    static func amounts(in text: String) -> [Double] {
+        (try? readAmounts(text)) ?? []
+    }
+
+    /// Porównujemy wartości, bo „1 230,00” i „1230.00” znaczą to samo.
+    /// Vision potrafi zwrócić różne kwoty z identyczną pewnością 1,0.
+    private static func checkedAmounts(_ line: InvoiceOCRLine) throws -> [Double] {
+        let values = try readAmounts(line.text)
+        for alternative in line.alternatives {
+            guard try readAmounts(alternative) == values else { throw AmountError.ambiguous }
+        }
+        return values
+    }
+
+    /// Odróżnia komórkę z liczbą i opcjonalną walutą od wiersza pozycji
+    /// z opisem, ilością i stawką. Zapis „1230,0O PLN” też kierujemy do
+    /// ścisłej walidacji, żeby uszkodzona kwota nie zniknęła bez ostrzeżenia.
+    private static func isAmountCell(_ line: InvoiceOCRLine) -> Bool {
+        guard line.text.contains(where: \.isNumber), !line.text.contains("%") else { return false }
+        return line.text.split(whereSeparator: \.isWhitespace).allSatisfy { token in
+            if token.contains(where: \.isNumber) || token.count == 1 { return true }
+            let code = token.uppercased()
+            return currencyCodes.contains(code) || code == "ZŁ" || code == "ZL"
+        }
+    }
+
+    private static func singleAmount(_ line: InvoiceOCRLine, label: String = "") throws -> Double? {
+        let found = try checkedAmounts(line)
+        guard found.count <= 1 else { throw AmountError.ambiguous }
+        // Zapłacona faktura ma zerowe saldo mimo dodatniego netto i VAT.
+        if label.contains("do zaplaty"), found.first == 0 { return nil }
+        return found.first
+    }
+
+    private static let labelSeparators = CharacterSet.whitespaces.union(.punctuationCharacters)
 
     // Jawna wartość brutto jest bardziej wiarygodna niż „do zapłaty”, które
     // po częściowej lub pełnej wpłacie oznacza pozostałe saldo (często 0,00).
     private static let grossLabels = [
-        "suma brutto", "razem brutto", "wartosc brutto", "kwota brutto",
-        "razem do zaplaty", "kwota do zaplaty", "do zaplaty", "brutto",
+        "suma brutto", "razem brutto", "wartosc brutto", "kwota brutto", "brutto",
+        "razem do zaplaty", "kwota do zaplaty", "do zaplaty",
     ]
     private static let netLabels = ["suma netto", "razem netto", "wartosc netto", "kwota netto", "netto"]
     private static let vatLabels = ["suma vat", "razem vat", "kwota vat", "podatek vat", "vat"]
 
-    private static func parseAmounts(into extraction: inout InvoiceOCRExtraction, lines: [String], folded: [String]) {
-        // 1. Wiersz podsumowania tabeli: "Razem 1 000,00 230,00 1 230,00" —
-        //    netto + VAT = brutto (ostatnia kwota) uwiarygodnia cały komplet.
-        //    Klasyczny układ kolumn to „… netto VAT brutto”, więc para
-        //    bezpośrednio przed brutto ma pierwszeństwo przed dalszymi
-        //    kombinacjami (wiersz może zawierać też stawkę albo sumy
-        //    częściowe, które przypadkiem spełnią równanie).
-        for (idx, fold) in folded.enumerated() where fold.contains("razem") || fold.contains("suma") || fold.contains("ogolem") {
-            let found = amounts(in: lines[idx])
-            guard found.count >= 3, let gross = found.last else { continue }
-            let rest = Array(found.dropLast())
-            var pairs: [(Double, Double)] = [(rest[rest.count - 2], rest[rest.count - 1])]
-            for i in rest.indices {
-                for j in rest.indices where j > i {
-                    pairs.append((rest[i], rest[j]))
-                }
-            }
-            for (a, b) in pairs where abs(a + b - gross) <= 0.02 {
-                extraction.netAmount = max(a, b)
-                extraction.vatAmount = min(a, b)
-                extraction.grossAmount = gross
-                return
-            }
-        }
-        // 2. Osobno etykietowane kwoty (wartość w tej samej albo następnej linii).
-        extraction.grossAmount = labeledAmount(labels: grossLabels, lines: lines, folded: folded)
-        extraction.netAmount = labeledAmount(labels: netLabels, lines: lines, folded: folded, excluding: ["brutto"])
-        extraction.vatAmount = labeledAmount(labels: vatLabels, lines: lines, folded: folded, excluding: ["nip", "faktura", "netto", "brutto", "stawka"])
+    private static func totalsAgree(net: Double, vat: Double, gross: Double) -> Bool {
+        (net * 100).rounded() + (vat * 100).rounded() == (gross * 100).rounded()
     }
 
-    /// Kwota z linii zawierającej etykietę — ostatnia kwota w linii
-    /// (wartości stoją zwykle po prawej), a przy jej braku pierwsza kwota
-    /// z linii następnej, o ile ta jest samą kwotą.
-    private static func labeledAmount(labels: [String], lines: [String], folded: [String], excluding: [String] = []) -> Double? {
+    /// Dopiero po sprawdzeniu kompletu zapisujemy kwoty. W przeciwnym razie
+    /// resolvedAmounts() mogłoby wyliczyć brutto z niepewnej części odczytu.
+    private static func parseAmounts(into extraction: inout InvoiceOCRExtraction, lines: [InvoiceOCRLine], folded: [String]) throws {
+        for (idx, fold) in folded.enumerated() where fold.contains("razem") || fold.contains("suma") || fold.contains("ogolem") {
+            var found = try checkedAmounts(lines[idx])
+            // PDFKit potrafi zwrócić każdą komórkę podsumowania w osobnej linii.
+            if ["razem", "suma", "ogolem"].contains(fold.trimmingCharacters(in: labelSeparators)) {
+                let cells = lines.dropFirst(idx + 1).prefix(while: isAmountCell)
+                guard cells.count == 3 else { continue }
+                found = try cells.map {
+                    guard let amount = try singleAmount($0) else { throw AmountError.ambiguous }
+                    return amount
+                }
+            }
+            guard found.count >= 3, let gross = found.last else { continue }
+            // Końcowe kolumny „netto VAT brutto”. Wcześniejsza stawka albo
+            // suma częściowa może przypadkiem pasować do błędnego brutto.
+            let net = found[found.count - 3]
+            let vat = found[found.count - 2]
+            guard totalsAgree(net: net, vat: vat, gross: gross) else { throw AmountError.ambiguous }
+            extraction.netAmount = max(net, vat)
+            extraction.vatAmount = min(net, vat)
+            extraction.grossAmount = gross
+            return
+        }
+
+        let net = try labeledAmount(labels: netLabels, lines: lines, folded: folded, excluding: ["brutto"])
+        let vat = try labeledAmount(labels: vatLabels, lines: lines, folded: folded, excluding: ["nip", "faktura", "netto", "brutto", "stawka", "vat id", "rachunek"])
+        let gross = try labeledAmount(labels: grossLabels, lines: lines, folded: folded)
+        if let gross, let net, let vat, !totalsAgree(net: net, vat: vat, gross: gross) {
+            throw AmountError.ambiguous
+        }
+        if let gross, gross < (net ?? 0) || gross < (vat ?? 0) {
+            throw AmountError.ambiguous
+        }
+        extraction.netAmount = net
+        extraction.vatAmount = vat
+        extraction.grossAmount = gross
+    }
+
+    /// Najpierw szukamy kwoty w tej samej linii co etykieta. Dopiero gdy
+    /// żadna nie ma wartości, sprawdzamy komórkę pod samodzielną etykietą.
+    private static func labeledAmount(labels: [String], lines: [InvoiceOCRLine], folded: [String], excluding: [String] = []) throws -> Double? {
+        var belowLabel: (label: String, line: InvoiceOCRLine)?
         for label in labels {
             for (idx, fold) in folded.enumerated() where fold.contains(label) {
                 guard !excluding.contains(where: { fold.contains($0) }) else { continue }
-                if let amount = amounts(in: lines[idx]).last { return amount }
-                if idx + 1 < lines.count {
-                    let nextAmounts = amounts(in: lines[idx + 1])
-                    let nextIsBareAmount = nextAmounts.count == 1
-                        && lines[idx + 1].filter(\.isLetter).count <= 3 // dopuszcza kod waluty
-                    if nextIsBareAmount, let amount = nextAmounts.first { return amount }
+                // Samodzielna etykieta „Brutto” oznacza sumę, „Cena brutto” dotyczy pozycji.
+                if label == "brutto", !fold.hasPrefix(label) { continue }
+                if let amount = try singleAmount(lines[idx], label: label) { return amount }
+                if belowLabel == nil, fold.trimmingCharacters(in: labelSeparators) == label,
+                   idx + 1 < lines.count, isAmountCell(lines[idx + 1]) {
+                    belowLabel = (label, lines[idx + 1])
                 }
             }
         }
-        return nil
+        guard let belowLabel else { return nil }
+        return try singleAmount(belowLabel.line, label: belowLabel.label)
     }
 
     // MARK: - Waluta
 
+    private static let currencyCodes = ["PLN", "EUR", "USD", "GBP", "CHF", "CZK", "SEK", "NOK", "DKK"]
     private static let currencyRegexes: [(code: String, regex: NSRegularExpression)] = {
-        ["PLN", "EUR", "USD", "GBP", "CHF", "CZK", "SEK", "NOK", "DKK"].compactMap { code in
+        currencyCodes.compactMap { code in
             (try? NSRegularExpression(
                 pattern: "(?<![A-Za-z])\(code)(?![A-Za-z])",
                 options: [.caseInsensitive]

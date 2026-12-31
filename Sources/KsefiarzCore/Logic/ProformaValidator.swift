@@ -12,6 +12,7 @@ public enum ProformaValidationError: LocalizedError, Equatable, Hashable, Sendab
     case emptyLineName(Int)
     case nonPositiveLineQuantity(Int)
     case negativeLinePrice(Int)
+    case unrecognizedLineVATRate(Int)
     case missingExchangeRate
     case validUntilBeforeIssue
     case duplicateProformaNumber(String)
@@ -28,6 +29,7 @@ public enum ProformaValidationError: LocalizedError, Equatable, Hashable, Sendab
         case .emptyLineName(let index): return "Pozycja \(index): nazwa towaru lub usługi nie może być pusta."
         case .nonPositiveLineQuantity(let index): return "Pozycja \(index): ilość musi być większa od zera."
         case .negativeLinePrice(let index): return "Pozycja \(index): cena nie może być ujemna."
+        case .unrecognizedLineVATRate(let index): return "Pozycja \(index): stawka VAT nie została rozpoznana — wybierz ją z listy."
         case .missingExchangeRate: return "Proforma w walucie obcej z kwotą VAT wymaga kursu PLN."
         case .validUntilBeforeIssue: return "Data ważności („ważna do”) nie może być wcześniejsza niż data wystawienia."
         case .duplicateProformaNumber(let number): return "Proforma o numerze „\(number)” już istnieje — zmień numer."
@@ -93,6 +95,9 @@ public enum ProformaValidator {
             }
             if line.unitNetPrice < 0 {
                 errors.append(.negativeLinePrice(number))
+            }
+            if line.vatRate == .unrecognized {
+                errors.append(.unrecognizedLineVATRate(number))
             }
         }
         return errors

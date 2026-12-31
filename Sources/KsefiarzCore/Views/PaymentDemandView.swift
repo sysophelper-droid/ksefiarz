@@ -5,7 +5,7 @@ import AppKit
 /// Windykacja należności: wybór dłużnika z zaległymi fakturami
 /// sprzedażowymi (kandydaci ze struktury wiekowej) i dokument ścieżki
 /// eskalacji — przypomnienie o płatności, wezwanie do zapłaty (odsetki
-/// według konfigurowalnej stopy rocznej), nota odsetkowa albo dane do
+/// ustawowe z tabeli stawek albo własna stopa), nota odsetkowa albo dane do
 /// pozwu EPU (e-sąd). PDF do zapisu lub wysyłki e-mailem (adresat ze
 /// słownika kontrahentów); utworzenie dokumentu jest odnotowywane na
 /// fakturach i buduje status windykacji.
@@ -23,14 +23,17 @@ public struct PaymentDemandView: View {
     @AppStorage(AppSettingsKeys.sellerAddress) private var sellerAddress = ""
     @AppStorage(AppSettingsKeys.nip) private var sellerNIP = ""
     @AppStorage(AppSettingsKeys.bankAccount) private var defaultBankAccount = ""
-    /// Odsetki ustawowe za opóźnienie w transakcjach handlowych — stopa
-    /// zmienia się co pół roku (obwieszczenia MF); wartość edytowalna.
-    @AppStorage(AppSettingsKeys.demandInterestRate) private var interestRate = 13.0
+    /// Własna stopa roczna; nil (brak zapisu) = automatyczne stawki ustawowe.
+    @AppStorage(AppSettingsKeys.demandInterestRate) private var storedManualRate: Double?
     @AppStorage(AppSettingsKeys.demandPaymentDays) private var paymentDays = 7
 
     @State private var selectedBuyerNIP = ""
     @State private var selectedInvoiceIDs = Set<UUID>()
     @State private var kind: PaymentDemandKind = .demand
+    /// Cecha dłużnika z tego dokumentu — zerowana przy zmianie dłużnika.
+    @State private var debtorIsPublicHealthcare = false
+    /// Własna stopa sprzed przełączenia na ustawową (powrót w tym samym oknie).
+    @State private var previousManualRate: Double?
     @State private var documentNumber = ""
     @State private var errorMessage: String?
     @State private var infoMessage: String?
@@ -77,7 +80,41 @@ public struct PaymentDemandView: View {
         // Przypomnienie i dane EPU nie naliczają kwoty odsetek.
         PaymentDemandEngine.items(
             for: selectedInvoices,
-            annualRatePercent: kind.includesInterest ? interestRate : 0
+            interestMode: kind.includesInterest ? interestMode : nil
+        )
+    }
+
+    private var debtorKind: CommercialDebtorKind {
+        debtorIsPublicHealthcare ? .publicHealthcare : .standard
+    }
+
+    private var interestMode: InterestRateMode {
+        InterestRateMode(storedManualRate: storedManualRate, debtor: debtorKind)
+    }
+
+    /// Przełącznik trybu: „Ustawowa” usuwa zapisaną stopę, „Własna” zaczyna od
+    /// poprzedniej własnej, a gdy jej nie było — od najnowszej ustawowej.
+    private var usesManualRate: Binding<Bool> {
+        Binding(
+            get: { storedManualRate != nil },
+            set: { manual in
+                if manual {
+                    storedManualRate = previousManualRate
+                        ?? StatutoryInterestRates.table.last?.percent(for: debtorKind)
+                } else {
+                    previousManualRate = storedManualRate
+                    storedManualRate = nil
+                }
+            }
+        )
+    }
+
+    /// Pole nie zmienia trybu: wyczyszczenie nie włącza stawek ustawowych,
+    /// a spóźnione zatwierdzenie po przełączeniu na nie — nie włącza własnej.
+    private var manualRate: Binding<Double> {
+        Binding(
+            get: { storedManualRate ?? 0 },
+            set: { if storedManualRate != nil { storedManualRate = $0 } }
         )
     }
 
@@ -101,7 +138,7 @@ public struct PaymentDemandView: View {
             buyerNIP: selectedBuyerNIP,
             buyerAddress: debtor?.buyerAddress ?? "",
             items: items,
-            annualRatePercent: interestRate,
+            interestMode: interestMode,
             paymentDays: paymentDays
         )
     }
@@ -210,10 +247,6 @@ public struct PaymentDemandView: View {
                             .tag(debtor.nip)
                     }
                 }
-                if kind.includesInterest {
-                    TextField("Stopa odsetek rocznych (%)", value: $interestRate, format: .number)
-                        .help("Odsetki ustawowe za opóźnienie w transakcjach handlowych: stopa referencyjna NBP + 8 p.p. — sprawdź aktualne obwieszczenie MF.")
-                }
                 if kind == .demand {
                     TextField("Termin zapłaty (dni od otrzymania)", value: $paymentDays, format: .number)
                 }
@@ -226,6 +259,9 @@ public struct PaymentDemandView: View {
                             .foregroundStyle(.orange)
                     }
                 }
+            }
+            if kind.includesInterest {
+                interestSection
             }
             Section("Zaległe faktury dłużnika") {
                 ForEach(debtorInvoices) { invoice in
@@ -288,6 +324,39 @@ public struct PaymentDemandView: View {
         .formStyle(.grouped)
         .onChange(of: selectedBuyerNIP) { _, _ in
             selectedInvoiceIDs = Set(debtorInvoices.map(\.id))
+            debtorIsPublicHealthcare = false
+        }
+    }
+
+    private var interestSection: some View {
+        Section("Odsetki") {
+            Picker("Stopa odsetek", selection: usesManualRate) {
+                Text("Ustawowa (automatycznie)").tag(false)
+                Text("Własna").tag(true)
+            }
+            if usesManualRate.wrappedValue {
+                TextField("Własna stopa roczna (%)", value: manualRate, format: .number)
+                Text("Własna stopa jest liczona za cały okres opóźnienia, zamiast stawek ustawowych. Pozostaje zapisana dla kolejnych dokumentów.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                Toggle("Dłużnik jest publicznym podmiotem leczniczym", isOn: $debtorIsPublicHealthcare)
+                    .help("Np. samodzielny publiczny zakład opieki zdrowotnej. Odsetki ustawowe wynoszą wtedy stopa referencyjna NBP + 8 p.p., a nie + 10 p.p.")
+                ForEach(PaymentDemandEngine.appliedRates(in: items), id: \.start) { period in
+                    LabeledContent("\(PaymentDemandEngine.dateText(period.start))–\(PaymentDemandEngine.dateText(period.end))") {
+                        Text("\(PaymentDemandEngine.percentText(period.ratePercent)) — \(period.source ?? "")")
+                            .monospacedDigit()
+                    }
+                }
+            }
+            ForEach(PaymentDemandEngine.interestWarnings(mode: interestMode, items: items, buyerTaxID: selectedBuyerNIP), id: \.self) { warning in
+                Label {
+                    Text(warning).font(.caption)
+                } icon: {
+                    Image(systemName: "exclamationmark.triangle")
+                        .foregroundStyle(.orange)
+                }
+            }
         }
     }
 

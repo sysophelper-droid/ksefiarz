@@ -9,20 +9,12 @@ import Testing
 /// 2. `KSeFService` jest tworzony z zaszytym `.test` — nawet błędna zmienna
 ///    środowiskowa nie skieruje wysyłki na produkcję.
 ///
-/// Uruchomienie (token testowy ze Scripts/get-test-token.py):
+/// Zamiast tokenu można jawnie wybrać KSEF_LIVE_XADES=1 dla NIP 9999999999.
+/// Uruchomienie z tokenem testowym ze Scripts/get-test-token.py:
 /// KSEF_LIVE_SEND=1 KSEF_LIVE_ENV=test KSEF_LIVE_NIP=... KSEF_LIVE_TOKEN=... \
 ///   swift test --filter LiveBatchSendTests
 @Suite("Wysyłka wsadowa na żywo (środowisko testowe)")
 struct LiveBatchSendTests {
-
-    static var credentials: (nip: String, token: String)? {
-        let env = ProcessInfo.processInfo.environment
-        guard env["KSEF_LIVE_SEND"] == "1",
-              env["KSEF_LIVE_ENV"] == KSeFEnvironment.test.rawValue,
-              let nip = env["KSEF_LIVE_NIP"], !nip.isEmpty,
-              let token = env["KSEF_LIVE_TOKEN"], !token.isEmpty else { return nil }
-        return (nip, token)
-    }
 
     private func makeDraft(nip: String, number: String) -> InvoiceDraft {
         InvoiceDraft(
@@ -50,15 +42,11 @@ struct LiveBatchSendTests {
 
     @Test(
         "Sesja wsadowa: paczka 3 faktur, statusy per dokument, numery KSeF i UPO",
-        .enabled(if: credentials != nil)
+        .enabled(if: LiveSendConfiguration.current != nil)
     )
     func pelnyCyklWsadowy() async throws {
-        let credentials = try #require(Self.credentials)
-        let service = KSeFService(
-            environment: .test,
-            nip: credentials.nip,
-            authToken: credentials.token
-        )
+        let credentials = try #require(LiveSendConfiguration.current)
+        let service = try credentials.makeService()
         // Przetwarzanie paczki bywa wolniejsze niż pojedynczej faktury.
         service.maxPollAttempts = 60
 

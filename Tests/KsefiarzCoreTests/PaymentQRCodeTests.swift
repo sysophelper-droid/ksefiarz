@@ -1,4 +1,5 @@
 import Foundation
+import PDFKit
 import Testing
 @testable import KsefiarzCore
 
@@ -236,6 +237,24 @@ struct PaymentQRCodeTests {
         #expect(content == "5260250274|PL|12345678901234567890123456|123000|Studio Północ|FV/2026/07/001|||")
     }
 
+    @Test("QR ma tytuł do 32 znaków z numerem własnym, bez skrótu numeru KSeF")
+    func titleUsesOwnNumberOnly() throws {
+        let invoice = salesInvoice()
+        let ksefId = "5260250274-20261230-65ED02180000-E7"
+        invoice.ksefId = ksefId
+        for number in ["FV/2026/07/001", "FV/" + String(repeating: "1", count: 40)] {
+            invoice.invoiceNumber = number
+            let content = try #require(PaymentQRCode.zbpTransferContent(for: invoice))
+            let title = content.components(separatedBy: "|")[5]
+            #expect(title == String(number.prefix(32)))
+            #expect(!content.contains(ksefId.prefix(32)))
+        }
+
+        // Metadane bez numeru własnego mogą mieć w jego miejscu numer KSeF.
+        invoice.invoiceNumber = ksefId
+        #expect(PaymentQRCode.zbpTransferContent(for: invoice) == nil)
+    }
+
     @Test("Faktura zakupu → brak kodu (odbiorcą przelewu jest dostawca, nie my)")
     func purchaseInvoiceNoCode() {
         #expect(PaymentQRCode.zbpTransferContent(for: salesInvoice(kind: .purchase)) == nil)
@@ -319,6 +338,8 @@ struct PaymentQRCodeTests {
 @MainActor
 struct InvoicePDFPaymentQRTests {
 
+    private let ksefId = "5260250274-20261230-65ED02180000-E7"
+
     private func salesInvoice(account: String? = "12345678901234567890123456") -> Invoice {
         let invoice = Invoice(
             invoiceNumber: "FV/PAY/1",
@@ -374,5 +395,64 @@ struct InvoicePDFPaymentQRTests {
         let pdf = InvoicePDFGenerator.pdfData(for: salesInvoice())
         #expect(pdf != nil)
         #expect((pdf?.count ?? 0) > 1000)
+    }
+
+    @Test("PDF PL i PL/EN podaje pełny numer KSeF obok QR także na osobnej stronie płatności bez XML")
+    func paymentNoteOnLastPage() throws {
+        let invoice = salesInvoice()
+        invoice.ksefId = ksefId
+        invoice.lines = (1...8).map { index in
+            InvoiceLine(index: index, name: "Usługa", unit: "usł.", quantity: 1,
+                        unitNetPrice: 100, netAmount: 100, vatRate: "23", vatAmount: 23)
+        }
+        for bilingual in [false, true] {
+            let pdf = try #require(InvoicePDFGenerator.pdfData(
+                for: invoice, bilingual: bilingual, branding: .classic
+            ))
+            let document = try #require(PDFDocument(data: pdf))
+            #expect(document.pageCount == 2)
+            let text = try #require(document.page(at: 1)?.string)
+            #expect(text.contains("Zapłać (QR)"))
+            #expect(text.contains("W tytule przelewu podaj numer KSeF."))
+            #expect(text.contains("Include the KSeF number") == bilingual)
+            #expect(text.contains(ksefId))
+            #expect(document.page(at: 0)?.string?.contains("W tytule przelewu") == false)
+        }
+    }
+
+    @Test("Pełny numer w instrukcji płatności mieści się na stronie obok kodu weryfikacyjnego KSeF")
+    func paymentAndVerificationTogether() throws {
+        let invoice = salesInvoice()
+        invoice.ksefId = ksefId
+        invoice.rawXmlContent = "<Faktura/>"
+        let pdf = try #require(InvoicePDFGenerator.pdfData(
+            for: invoice, bilingual: true,
+            branding: InvoicePDFBranding(isEnabled: true, companyNIP: invoice.sellerNIP)
+        ))
+        let document = try #require(PDFDocument(data: pdf))
+        let page = try #require(document.page(at: 0))
+        let instruction = try #require(document.findString("W tytule przelewu", withOptions: []).first)
+        let label = instruction.bounds(for: page)
+        // Wybieramy numer pod instrukcją, oddzielnie od numerów w nagłówku
+        // oraz w podpisie KODU I.
+        let numbers = document.findString(ksefId, withOptions: []).map { $0.bounds(for: page) }
+        #expect(numbers.contains {
+            abs($0.minX - label.minX) < 2 && $0.maxY < label.minY
+                && label.minY - $0.maxY < 60 && page.bounds(for: .mediaBox).contains($0)
+        })
+    }
+
+    @Test("PDF nie dodaje instrukcji do samego kodu weryfikacji ani do płatności bez numeru KSeF")
+    func paymentNoteRequiresBothQRAndNumber() throws {
+        let invoice = salesInvoice()
+        for (number, paid) in [(nil, false), ("  ", false), (ksefId, true)] as [(String?, Bool)] {
+            invoice.ksefId = number
+            invoice.isPaid = paid
+            invoice.rawXmlContent = "<Faktura/>"
+            let pdf = try #require(InvoicePDFGenerator.pdfData(for: invoice, bilingual: true, branding: .classic))
+            let text = try #require(PDFDocument(data: pdf)?.string)
+            #expect(!text.contains("W tytule przelewu"))
+            #expect(!text.contains("Include the KSeF number"))
+        }
     }
 }

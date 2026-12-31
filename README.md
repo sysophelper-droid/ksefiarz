@@ -52,6 +52,7 @@ Sources/
     │   ├── WaproXMLExporter.swift # dokumenty do importu w WAPRO Kaper/Fakir
     │   ├── KPiREngine.swift       # KPiR 2026: klasyfikacja, sumy i CSV 1–19
     │   ├── RyczaltEngine.swift    # ryczałt 2026: stawki, przychód i CSV 1–17
+    │   ├── JPKEWPGenerator.swift  # roczny plik JPK_EWP(4) z ewidencji ryczałtu
     │   ├── JPKV7VATRRPolicy.swift # art. 116: kwalifikacja VAT RR po zapłacie/zwrocie
     │   ├── ContractorHistory.swift # salda i scoring płatniczy kontrahenta
     │   └── BulkImportEngine.swift  # mapowanie, walidacja i deduplikacja importu
@@ -79,7 +80,9 @@ Tests/KsefiarzCoreTests/          # Swift Testing — model, parser, usługa, kr
 - **Integracja z KSeF 2.0** — pełny, produkcyjny przepływ API v2
   (`api-test`/`api-demo`/`api.ksef.mf.gov.pl`): uwierzytelnienie certyfikatem
   lub tokenem, pobieranie faktur zakupowych (metadane + oryginalny XML),
-  wystawianie faktur w sesji interaktywnej z obowiązkowym szyfrowaniem AES-256-CBC.
+  wystawianie faktur w sesji interaktywnej lub wsadowej z szyfrowaniem
+  AES-256-CBC. Aplikacja dobiera aktualny klucz publiczny MF i odświeża
+  listę kluczy, gdy KSeF odrzuci wybrany klucz.
 - **Anonimowe pobranie pojedynczej faktury** — na liście zakupów pod „+”
   znajduje się akcja „Pobierz po numerze KSeF…”. Pozwala wciągnąć fakturę,
   która nie pojawiła się w zwykłej synchronizacji, po podaniu numeru KSeF,
@@ -153,8 +156,11 @@ Tests/KsefiarzCoreTests/          # Swift Testing — model, parser, usługa, kr
   zaszyfrowanym kluczem prywatnym (PKCS#8 `ENCRYPTED PRIVATE KEY`, PBES2 —
   PBKDF2 + AES-CBC) — aplikacja prosi wtedy o hasło do klucza.
   Aplikacja pilnuje ważności (ostrzeżenie 30 dni przed wygaśnięciem),
-  a przy niepowodzeniu loguje się zapasowo tokenem KSeF (tokeny mają
-  przestać działać z końcem 2026 r.).
+  a przy niepowodzeniu loguje się zapasowo tokenem KSeF. Tokeny utworzone
+  przed 1.01.2027 są ważne do 30.11.2027. Tokeny utworzone dotychczasową
+  metodą od 1.01 do 30.09.2027 są ważne przez 90 dni od utworzenia.
+  Nowe tokeny KSeF mogą być ważne do 365 dni od utworzenia lub wskazanej
+  daty rozpoczęcia ważności (domyślnie 90 dni, Dz.U. 2026 poz. 1771).
 - **Automatyczne odnowienie certyfikatów** — na ok. 30 dni przed końcem
   ważności aplikacja sama składa wniosek o nowy certyfikat (typ 1 i typ 2)
   i podmienia go w pęku kluczy, zanim stary przestanie działać. Odnowienie
@@ -230,8 +236,11 @@ Tests/KsefiarzCoreTests/          # Swift Testing — model, parser, usługa, kr
   „CERTYFIKAT” podpisany certyfikatem KSeF typu 2 (RSASSA-PSS/ECDSA).
 - **Kod QR płatności (standard 2D ZBP)** — na własnych fakturach sprzedaży
   drukowany jest kod „Zapłać (QR)” zgodny z Rekomendacją Związku Banków
-  Polskich: odbiorca skanuje go aplikacją banku, a rachunek, kwota i tytuł
-  uzupełniają się automatycznie. Kod pojawia się tylko dla faktur w PLN
+  Polskich. Po zeskanowaniu aplikacja banku uzupełnia rachunek i kwotę,
+  a w tytule wpisuje numer własny faktury (do 32 znaków). **Numer KSeF**
+  ma 35 znaków, dlatego na fakturach z KSeF drukujemy go obok kodu
+  w PDF (PL lub PL/EN). Wpisz go w tytule przed zatwierdzeniem przelewu.
+  Kod pojawia się tylko dla faktur w PLN
   z podanym rachunkiem i niezerowym saldem (kwota = pozostałe do zapłaty;
   faktura opłacona kodu nie dostaje). Przełącznik w Ustawieniach → Firma
   („Drukuj kod QR płatności na fakturach”, domyślnie włączony); niezależny
@@ -248,7 +257,7 @@ Tests/KsefiarzCoreTests/          # Swift Testing — model, parser, usługa, kr
   uzupełnia numer KSeF oraz pobiera UPO. Status można też sprawdzić ręcznie
   w szczegółach, a listę filtrować według każdego stanu.
 - **Pełne dane faktur** — adresy stron, pozycje (FaWiersz) z jednostkami,
-  ilościami i stawkami VAT (23/8/5/0/zw), sumy per stawka (P_13_x/P_14_x),
+  ilościami i stawkami VAT, sumy per stawka (P_13_x/P_14_x),
   forma płatności, numer rachunku, termin i znacznik „Zaplacono”
   (faktury opłacone gotówką/kartą przy wystawieniu są automatycznie
   oznaczane jako opłacone). Generowany XML zawiera komplet elementów
@@ -346,8 +355,21 @@ Tests/KsefiarzCoreTests/          # Swift Testing — model, parser, usługa, kr
   Faktura z numerem KSeF jest zapisywana jako przyjęta, bez numeru — jako
   lokalna. Stary binarny format `.xls` nie jest obsługiwany: z Fakturowni użyj
   opcji „Eksport do CSV”, a plik Excela zapisz jako `.xlsx`.
-- **Uwagi na fakturze** — pole pod pozycjami na dowolny dopisek (np. podstawa
-  zwolnienia z VAT); trafia do XML (stopka faktury) i na wydruk PDF.
+- **Ochrona danych w CSV** — w eksporcie faktur, KPiR i ewidencji przychodów
+  Ksefiarz dodaje apostrof przed tekstem, który arkusz mógłby odczytać jako
+  formułę. Przy ponownym imporcie własnego pliku rozpoznaje układ nagłówków
+  i usuwa dodany apostrof. Kwoty ujemne pozostają liczbami.
+- **Uwagi na fakturze** — pole pod pozycjami na dowolny dopisek (np. numer
+  zamówienia); trafia do XML (stopka faktury) i na wydruk PDF.
+- **Stawki VAT i zwolnienia** — pełny słownik stawek FA(3). Na nowych fakturach
+  wybierasz 23%, 8%, 5%, krajowe 0% albo „zw”; kody 0% WDT, 0% eksport, „oo”
+  i „np” są odczytywane z faktur i zostają zachowane przy edycji oraz korekcie.
+  Pozycja „zw” wymaga podania **podstawy zwolnienia** (przepis ustawy,
+  dyrektywy albo inna podstawa) — domyślną ustawisz raz w Ustawieniach → Firma.
+  Podstawa trafia do XML, na wydruk PDF (także dwujęzyczny), do korekt
+  i do JPK_FA. Wcześniej zapisane pozycje ze stawką 0% działają bez zmian jako
+  krajowe 0%. Lokalna faktura „zw” zapisana przed tą zmianą wymaga przed
+  wysyłką uzupełnienia podstawy.
 - **Schemat FA(3)** — wystawiane faktury są generowane w bieżącej schemie
   FA(3) (zweryfikowane end-to-end na środowisku testowym KSeF); parser
   czyta dokumenty FA(2), FA(3) i osobną strukturę FA_RR(1).
@@ -359,6 +381,10 @@ Tests/KsefiarzCoreTests/          # Swift Testing — model, parser, usługa, kr
   bloki danych z nagłówkiem, parami metadanych (wymagana min. jedna — XSD),
   akapitami tekstu i prostą tabelą (nagłówki i wiersze rozdzielane znakiem |);
   element Zalacznik w XML, odczyt i podgląd w szczegółach faktury.
+  Z formularza i ze szczegółów faktura z załącznikiem trafia automatycznie
+  do osobnej sesji wsadowej. Kolejka offline wysyła w ten sposób zapisany
+  XML bez zmiany jego bajtów. Przy niepewnym wyniku faktura pozostaje
+  „w toku”, a synchronizacja sprawdza sesję bez ponownej wysyłki.
   ⚠️ Wystawianie faktur z załącznikiem wymaga wcześniejszego zgłoszenia
   w e-Urzędzie Skarbowym.
 - **Wysyłanie faktur e-mailem** — „Wyślij e-mailem” w szczegółach faktury
@@ -394,6 +420,10 @@ Tests/KsefiarzCoreTests/          # Swift Testing — model, parser, usługa, kr
 - **Biała lista** — przycisk „Sprawdź rachunek na białej liście”
   w szczegółach faktury zakupowej weryfikuje rachunek sprzedawcy
   w wykazie podatników VAT (istotne przy przelewach powyżej 15 000 zł).
+  Dane pochodzą z publicznej usługi MF `wykazpodatnikowvat.mf.gov.pl`, która
+  ma dzienny limit zapytań (100 wyszukiwań po NIP). Wyczerpany limit, brak
+  połączenia i awaria usługi są pokazywane jako „Nie sprawdzono rachunku”,
+  a nie jako rachunek spoza wykazu.
 - **Faktury kosztowe spoza KSeF** — „Dodaj zakup” na liście zakupów:
   ręczne wprowadzanie dokumentów, których nie ma w KSeF (faktury
   zagraniczne, paragony z NIP) dla pełnego obrazu VAT i przepływów.
@@ -409,8 +439,10 @@ Tests/KsefiarzCoreTests/          # Swift Testing — model, parser, usługa, kr
   numer dokumentu, daty, sprzedawca z NIP/VAT ID i adresem (NIP walidowany
   sumą kontrolną, NIP własnej firmy pomijany), kwoty netto/VAT/brutto,
   waluta, rachunek NRB (walidacja IBAN), termin i forma płatności.
-  PDF z warstwą tekstową czytany jest wprost (bez strat OCR); rozpoznane
-  dane zawsze wymagają weryfikacji przed zapisem.
+  PDF z warstwą tekstową czytany jest wprost. Przy niepełnym zapisie
+  kwoty, rozbieżnych odczytach skanu lub niezgodności sumy netto i VAT
+  z brutto aplikacja pozostawia kwoty bez zmian i wyświetla ostrzeżenie.
+  Rozpoznane dane zawsze wymagają weryfikacji przed zapisem.
 - **Raporty sprzedaży i kosztów** (sekcja „Raporty” w pasku bocznym) —
   top kontrahenci sprzedaży (wykres + tabela: liczba faktur, netto,
   brutto), przychody per towar/usługa (z pozycji faktur) oraz koszty per
@@ -438,6 +470,19 @@ Tests/KsefiarzCoreTests/          # Swift Testing — model, parser, usługa, kr
     — podobnie datę wpisu, datę uzyskania przychodu, kwotę i uwagi (kol. 17).
     Eksport CSV zawiera pełne kolumny 1–17, w tym numer KSeF i identyfikator
     kontrahenta, oraz wiersz sumy przychodów per stawka.
+  - **Eksport JPK_EWP (ryczałt)** — roczny plik ewidencji przychodów w strukturze
+    JPK_EWP(4), przycisk obok CSV w sekcji „Ewidencja przychodów”. Zawiera te same
+    wpisy, kwoty i kolejność co ewidencja za cały rok, a sumy zgadzają się co do
+    grosza. W arkuszu wybierasz rok, cel złożenia (pierwszy plik albo korekta)
+    i ewentualne rozpoczęcie lub zakończenie ewidencji w trakcie roku oraz
+    podajesz dane podatnika (osoba fizyczna: imię, nazwisko i data urodzenia;
+    spółka: pełna nazwa). Braki, które dałyby niepoprawny plik (np. zły kod
+    urzędu, brak kursu waluty, wpis spoza okresu), są wypisane i blokują zapis;
+    pozostałe uwagi są do sprawdzenia. Obowiązek dotyczy podatników JPK_V7M za
+    2026 r. (do 30.04.2027), a pozostałych, w tym rozliczających VAT kwartalnie
+    i zwolnionych, od ewidencji za 2027 r. Plik obejmuje tylko faktury
+    z aplikacji (bez kasy fiskalnej i sprzedaży bez faktur). Aplikacja niczego
+    nie wysyła, a plik przed wysłaniem powinna sprawdzić księgowość.
   - We wszystkich ewidencjach faktury ukryte nigdy nie wchodzą do zestawienia,
     a lokalna klasyfikacja podatkowa wchodzi do kopii zapasowej.
 - **Kalendarz i prognoza podatkowa** — Kokpit pokazuje cztery najbliższe
@@ -485,6 +530,10 @@ Tests/KsefiarzCoreTests/          # Swift Testing — model, parser, usługa, kr
   historyczne schemy (2). Pliki są zgodne z oficjalnymi XSD;
   arkusz pokazuje podsumowanie i listę pozycji do ręcznej weryfikacji
   (m.in. pozycje OSS rozliczane poza JPK, procedura marży, brak kursu).
+  Sprzedaż zwolniona, poza terytorium kraju, krajowe 0%, WDT i eksport mają
+  własne pola (K_10–K_13, K_21, K_22). Gdy przepisy nie wskazują pola dla danej
+  stawki (np. krajowe odwrotne obciążenie po stronie sprzedawcy), kwota nie jest
+  po cichu zaliczana do 23% — arkusz podaje ją do ręcznego ujęcia.
   Faktury **VAT RR** są zakupem nabywcy: po zapisaniu pełnej zapłaty w historii
   wpłat (albo przy dacie zapłaty z dokumentu), formie przelewu i rachunku
   rolnika generator ujmuje je w okresie zapłaty z `DokumentZakupu=VAT_RR`,
@@ -498,9 +547,9 @@ Tests/KsefiarzCoreTests/          # Swift Testing — model, parser, usługa, kr
   (WDT, część C), nabycia towarów (WNT, część D) i świadczenie usług UE
   (część E) na podstawie faktur. Kontrahent UE rozpoznawany po prefiksie
   kraju w numerze VAT (Grecja jako „EL”, Irlandia Płn. „XI” tylko dla
-  towarów; GB pomijane po Brexicie), towar vs usługa z kodu CN/PKWiU
-  pozycji, a sprzedaż dodatkowo po stawce 0%; dane niejednoznaczne są
-  pomijane z ostrzeżeniem. Kwoty w pełnych
+  towarów; GB pomijane po Brexicie). Sprzedaż kwalifikuje stawka „0% WDT”
+  (towar) albo „np II” (usługa), a zakupy i dawny zapis 0% — kod CN/PKWiU
+  pozycji; dane niejednoznaczne są pomijane z ostrzeżeniem. Kwoty w pełnych
   złotych sumowane per kontrahent. Plik zgodny z oficjalną XSD VAT-UE(5)
   (zweryfikowany xmllint); arkusz pokazuje zestawienia i ostrzeżenia
   (import usług i procedura OSS pozostają poza VAT-UE).
@@ -513,7 +562,8 @@ Tests/KsefiarzCoreTests/          # Swift Testing — model, parser, usługa, kr
   JPK_FA_RR). Zakres pliku wyznaczają daty wystawienia dopasowane do
   wezwania; kwoty pozostają w walucie faktury, a podatek przeliczony na
   złote trafia do pól P_14_xW. Historyczne stawki oraz oznaczenia `oo`/`np`
-  z zaimportowanych pozycji są mapowane do właściwych pól JPK_FA. Faktury
+  z zaimportowanych pozycji są mapowane do właściwych pól JPK_FA, a podstawa
+  zwolnienia do P_19A–P_19C. Faktury
   zaliczkowe i ich korekty prezentują pozycje w węźle Zamowienie,
   rozliczające (ROZ) wykazują numery faktur
   zaliczkowych, korekty wchodzą kwotami różnicy. Arkusz (menu „Ewidencje”)
@@ -527,9 +577,15 @@ Tests/KsefiarzCoreTests/          # Swift Testing — model, parser, usługa, kr
 - **Ścieżka windykacji** — dla dłużników z zaległymi fakturami (kandydaci
   ze struktury wiekowej Kokpitu, wejście też z menu listy sprzedaży) pełna
   eskalacja: **przypomnienie o płatności** (miękkie pismo bez odsetek) →
-  **wezwanie do zapłaty** (odsetki od salda według konfigurowalnej stopy
-  rocznej — domyślnie odsetki za opóźnienie w transakcjach handlowych) →
-  **nota odsetkowa** → **dane do pozwu EPU** (e-sąd). Pisma powstają jako
+  **wezwanie do zapłaty** (z odsetkami od salda) →
+  **nota odsetkowa** → **dane do pozwu EPU** (e-sąd). Domyślnie naliczane są
+  odsetki ustawowe za opóźnienie w transakcjach handlowych, osobno za każde
+  półrocze, według stawek z obwieszczeń w Monitorze Polskim (tabela w aplikacji
+  sięga do 30.06.2027). Przy dokumencie można zaznaczyć, że dłużnik jest
+  publicznym podmiotem leczniczym (stawka niższa o 2 p.p.), albo wpisać własną
+  stopę, np. umowną. Wydruk podaje okresy, dni, stopy i numery obwieszczeń,
+  więc kwotę da się przeliczyć; gdy opóźnienie wykracza poza znane stawki,
+  aplikacja liczy najbliższą znaną i ostrzega. Pisma powstają jako
   PDF z tabelą zaległości i sumami per waluta — do zapisu albo wysyłki
   e-mailem na adres ze słownika kontrahentów. Dane do EPU to komplet do
   przepisania do formularza na e-sad.gov.pl: strony, wartość przedmiotu
@@ -594,21 +650,29 @@ Tests/KsefiarzCoreTests/          # Swift Testing — model, parser, usługa, kr
   zleceniodawcy, datę i kodowanie (UTF-8, Windows-1250 lub ISO-8859-2),
   pokazuje pominięte dokumenty i kontroluje NRB wraz z sumą kontrolną.
   Eksport obejmuje wyłącznie widoczne, nieopłacone zakupy w PLN z poprawnym
-  rachunkiem sprzedawcy; kwotą jest pozostałe saldo. MPP tworzy komunikat
-  `/VAT/…/IDC/…/INV/…` (kod `53`), z edytowalną kwotą VAT — przy płatności
-  częściowej aplikacja podpowiada ją proporcjonalnie. Dla zgodności z bankami
-  jedna paczka ma maksymalnie 50 dyspozycji. Plik zawsze trzeba sprawdzić
-  i autoryzować w banku; samo zapisanie **nie oznacza faktur jako opłaconych**.
+  rachunkiem sprzedawcy. Kwotą jest pozostałe saldo. Pełny numer KSeF
+  zajmuje pierwszy wiersz tytułu, a numer własny faktury trafia do kolejnych
+  wierszy, jeżeli mieści się w całości. W MPP numer KSeF wypełnia pole
+  `/INV/`. Przy braku numeru KSeF aplikacja używa numeru własnego. Podgląd
+  pokazuje te dane. Dla krajowych zakupów z datą przelewu od **1.01.2027**
+  ostrzega o braku numeru KSeF i nadal pozwala zapisać plik.
+  W komunikacie MPP `/VAT/…/IDC/…/INV/…` (kod `53`) możesz zmienić kwotę VAT.
+  Przy płatności częściowej aplikacja podpowiada ją proporcjonalnie do salda.
+  Paczka mieści maksymalnie 50 dyspozycji. Przed autoryzacją w banku
+  sprawdź zaimportowane przelewy, zwłaszcza zawartość pola `/INV/`.
+  Samo zapisanie pliku **nie oznacza faktur jako opłaconych**.
 - **Ewidencja płatności** — historia wpłat na każdej fakturze: płatności
   częściowe, saldo pozostałe do zapłaty, znacznik „Częściowo” na listach.
   Pełne pokrycie kwoty brutto oznacza fakturę jako opłaconą automatycznie;
   ręczne decyzje pozostają nadrzędne. **Import wyciągu bankowego (MT940)**
   — standardowy format eksportu polskich banków (obsługa kodowań
-  Windows-1250/Latin-2) — z automatycznymi propozycjami dopasowania:
-  po numerze faktury w tytule przelewu (zaznaczane od razu) albo po zgodnej
-  kwocie salda (do świadomego potwierdzenia); wpływy trafiają na faktury
-  sprzedażowe, wypływy na zakupowe, a księgowanie następuje wyłącznie po
-  zatwierdzeniu. Historia wpłat wchodzi w skład kopii zapasowej.
+  Windows-1250/Latin-2). Aplikacja najpierw szuka numeru KSeF, także
+  rozdzielonego spacjami lub podpolami wyciągu, a potem numeru własnego
+  w pozostałej części opisu. Takie propozycje są wstępnie zaznaczone.
+  Dopasowanie po samym saldzie wymaga zaznaczenia. Przelewy z identyfikatorem
+  zbiorczym lub kilkoma numerami KSeF rozliczasz ręcznie. Wpływy trafiają
+  na faktury sprzedażowe, wypływy na zakupowe. Księgowanie następuje dopiero
+  po zatwierdzeniu. Historia wpłat wchodzi w skład kopii zapasowej.
 - **Płatności** — oznaczanie „Opłacona / Do opłacenia” gestem (swipe w prawo),
   z menu kontekstowego i z widoku szczegółów; znaczniki: zielony (opłacona),
   pomarańczowy (do opłacenia), czerwony (zaległa); dane do przelewu
@@ -649,7 +713,7 @@ Tests/KsefiarzCoreTests/          # Swift Testing — model, parser, usługa, kr
 
 ## Gdzie przechowywane są dane
 
-Wszystkie dane pozostają lokalnie na Twoim komputerze:
+Ksefiarz przechowuje dane lokalnie w następujących miejscach.
 
 | Dane | Lokalizacja |
 | --- | --- |
@@ -658,6 +722,12 @@ Wszystkie dane pozostają lokalnie na Twoim komputerze:
 | **Token KSeF** | pęk kluczy macOS (Keychain), pozycja `pl.itkrak.ksefiarz` |
 | **Certyfikaty KSeF (typ 1 i 2) z kluczami prywatnymi** | pęk kluczy macOS, pozycje `ksef.cert.*` w usłudze `pl.itkrak.ksefiarz` (osobno per środowisko) |
 | Eksporty (XML / WAPRO XML / PDF / zbiorczy PDF / CSV / UPO / kopia zapasowa) | lokalizacja wybrana w panelu zapisu |
+| Tymczasowe załączniki przekazane do Mail (PDF, XML) | `$TMPDIR/KsefiarzEmail-<UUID>/`. Przy uruchomieniu aplikacja usuwa swoje katalogi, które nie zmieniły się od ponad 7 dni. |
+| Dawna pamięć podręczna HTTP | `~/Library/Caches/pl.itkrak.ksefiarz/`. Po aktualizacji aplikacja jednorazowo usuwa stare odpowiedzi przez systemowe API i zostawia pusty znacznik `.http-cache-cleared-v1`. |
+
+Usługi KSeF, Białej listy, NBP, VIES i Latarni korzystają z sesji bez
+pamięci podręcznej HTTP, ciasteczek i magazynu poświadczeń. Bramka anonimowa
+przechowuje ciasteczka w pamięci na czas pobierania faktury.
 
 🔐 **Token KSeF** jest przechowywany w systemowym pęku kluczy (Keychain) —
 zaszyfrowany przez system i niedostępny dla innych procesów bez Twojej zgody.

@@ -63,6 +63,7 @@ public enum WaproXMLExporter {
             if invoice.sortedLines.isEmpty {
                 warnings.append("\(invoice.invoiceNumber): brak pozycji — wyeksportowano nagłówek i podsumowanie VAT.")
             }
+            warnings += rateWarnings(for: invoice)
         }
         root.addChild(documents)
 
@@ -343,11 +344,17 @@ public enum WaproXMLExporter {
             .map { String(format: "%.0f", $0) } ?? "NP"
     }
 
+    /// KOD_VAT ze słownika WAPRO (0, 3, 5, 7, 8, 12, 17, 22, 23, NP, ZW).
+    /// Słownik jest uboższy niż FA(3): nie rozróżnia rodzajów 0% ani „np”
+    /// i nie zna krajowego odwrotnego obciążenia — patrz `rateWarnings`.
     private static func normalizedVATRate(_ value: String) -> String {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        switch trimmed.lowercased() {
-        case "zw", "zw.": return "ZW"
-        case "np", "np.": return "NP"
+        switch VATRate(stored: trimmed) {
+        case .exempt: return "ZW"
+        case .zero, .zeroIntraCommunity, .zeroExport: return "0"
+        case .outsideCountry, .outsideCountryEUService, .outsideCountryUnspecified,
+             .reverseCharge:
+            return "NP"
         default:
             // Obcinana jest wyłącznie zbędna część ułamkowa ("8.0", "23,00"),
             // nigdy cyfry samej stawki.
@@ -357,6 +364,19 @@ public enum WaproXMLExporter {
                 if rate.hasSuffix(".") { rate.removeLast() }
             }
             return rate
+        }
+    }
+
+    /// Stawki, których słownik WAPRO nie oddaje wprost — do sprawdzenia
+    /// rejestru VAT po imporcie.
+    private static func rateWarnings(for invoice: Invoice) -> [String] {
+        let simplified: [(rate: VATRate, code: String)] = [
+            (.zeroIntraCommunity, "0"), (.zeroExport, "0"),
+            (.reverseCharge, "NP"), (.outsideCountryEUService, "NP"),
+        ]
+        let used = Set(invoice.sortedLines.map { VATRate(stored: $0.vatRate) })
+        return simplified.filter { used.contains($0.rate) }.map {
+            "\(invoice.invoiceNumber): stawkę „\($0.rate.rawValue)” zapisano kodem WAPRO „\($0.code)”, bo format nie ma osobnego kodu — sprawdź rejestr VAT po imporcie."
         }
     }
 

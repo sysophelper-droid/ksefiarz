@@ -15,7 +15,8 @@ public struct PaymentDemandDocument {
     public var buyerNIP: String
     public var buyerAddress: String
     public var items: [PaymentDemandItem]
-    public var annualRatePercent: Double
+    /// Tryb, w jakim naliczono odsetki pozycji (opis podstawy na wydruku).
+    public var interestMode: InterestRateMode
     /// Termin zapłaty z wezwania (dni od otrzymania).
     public var paymentDays: Int
 
@@ -31,7 +32,7 @@ public struct PaymentDemandDocument {
         buyerNIP: String,
         buyerAddress: String,
         items: [PaymentDemandItem],
-        annualRatePercent: Double,
+        interestMode: InterestRateMode,
         paymentDays: Int
     ) {
         self.kind = kind
@@ -45,51 +46,54 @@ public struct PaymentDemandDocument {
         self.buyerNIP = buyerNIP
         self.buyerAddress = buyerAddress
         self.items = items
-        self.annualRatePercent = annualRatePercent
+        self.interestMode = interestMode
         self.paymentDays = paymentDays
     }
 }
 
+/// Wiersz wyliczenia odsetek: jedna faktura w jednym półroczu.
+struct PaymentDemandCalculationRow: Equatable {
+    /// Lp. faktury z tabeli zaległości.
+    let itemNumber: Int
+    let invoiceNumber: String
+    let period: InterestPeriod
+}
+
+/// Zawartość jednej strony dokumentu windykacyjnego.
+struct PaymentDemandPage: Equatable {
+    var items: [PaymentDemandItem] = []
+    var firstItemNumber = 1
+    /// Strona zamykająca pismo: sumy, rachunek i podpis.
+    var isClosing = false
+    var calculation: [PaymentDemandCalculationRow] = []
+}
+
 /// Generator PDF wezwania do zapłaty / noty odsetkowej — jedna strona A4
 /// (przy większej liczbie pozycji tabela dzielona na kolejne strony).
+/// Przy stawkach ustawowych dokument zawiera wyliczenie odsetek: dni i stopy
+/// każdej faktury w kolejnych półroczach — na stronie z podpisem, a gdy się
+/// tam nie mieści, na stronach załącznika.
 @MainActor
 public enum PaymentDemandPDFGenerator {
 
-    private static let pageSize = CGSize(width: 595, height: 842)
+    static let pageSize = CGSize(width: 595, height: 842)
     /// Pozycji tabeli na stronę (zachowawczo — strona mieści też nagłówek i sumy).
     private static let itemsPerPage = 16
+    /// Wierszy wyliczenia na stronie załącznika.
+    private static let calculationRowsPerPage = 48
+    /// Miejsce nagłówka wyliczenia, w wierszach tabeli zaległości.
+    private static let calculationHeaderCost = 3
 
     public static func pdfData(for document: PaymentDemandDocument) -> Data? {
         // Dane do EPU nie są pismem do dłużnika — nie mają wydruku PDF.
         guard document.kind != .epu else { return nil }
-        var chunks: [[PaymentDemandItem]] = []
-        var remaining = document.items[...]
-        repeat {
-            chunks.append(Array(remaining.prefix(itemsPerPage)))
-            remaining = remaining.dropFirst(min(itemsPerPage, remaining.count))
-        } while !remaining.isEmpty
 
         let data = NSMutableData()
         guard let consumer = CGDataConsumer(data: data as CFMutableData) else { return nil }
         var mediaBox = CGRect(origin: .zero, size: pageSize)
         guard let context = CGContext(consumer: consumer, mediaBox: &mediaBox, nil) else { return nil }
 
-        for (index, chunk) in chunks.enumerated() {
-            let page = PaymentDemandPageView(
-                document: document,
-                items: chunk,
-                isFirstPage: index == 0,
-                isLastPage: index == chunks.count - 1,
-                pageNumber: index + 1,
-                pageCount: chunks.count
-            )
-            .frame(width: pageSize.width - 80)
-            .padding(40)
-            .background(Color.white)
-            .environment(\.colorScheme, .light)
-
-            let renderer = ImageRenderer(content: page)
-            renderer.proposedSize = ProposedViewSize(width: pageSize.width, height: nil)
+        for renderer in pageRenderers(for: document) {
             renderer.render { size, render in
                 context.beginPDFPage(nil)
                 context.translateBy(x: 0, y: pageSize.height - size.height)
@@ -100,15 +104,97 @@ public enum PaymentDemandPDFGenerator {
         context.closePDF()
         return data as Data
     }
+
+    static func pageRenderers(
+        for document: PaymentDemandDocument
+    ) -> [ImageRenderer<some View>] {
+        let pages = pages(for: document)
+        return pages.indices.map { index in
+            let page = PaymentDemandPageView(
+                document: document,
+                page: pages[index],
+                pageNumber: index + 1,
+                pageCount: pages.count
+            )
+            .frame(width: pageSize.width - 80)
+            .padding(40)
+            .background(Color.white)
+            .environment(\.colorScheme, .light)
+
+            let renderer = ImageRenderer(content: page)
+            renderer.proposedSize = ProposedViewSize(width: pageSize.width, height: nil)
+            return renderer
+        }
+    }
+
+    /// Podział treści na strony.
+    static func pages(for document: PaymentDemandDocument) -> [PaymentDemandPage] {
+        var pages: [PaymentDemandPage] = []
+        var remaining = document.items[...]
+        repeat {
+            pages.append(PaymentDemandPage(
+                items: Array(remaining.prefix(itemsPerPage)),
+                firstItemNumber: document.items.count - remaining.count + 1
+            ))
+            remaining = remaining.dropFirst(itemsPerPage)
+        } while !remaining.isEmpty
+        pages[pages.count - 1].isClosing = true
+
+        let rows = calculationRows(for: document)
+        let freeRows = itemsPerPage - pages[pages.count - 1].items.count - calculationHeaderCost
+        if rows.count <= freeRows {
+            pages[pages.count - 1].calculation = rows
+        } else {
+            for start in stride(from: 0, to: rows.count, by: calculationRowsPerPage) {
+                pages.append(PaymentDemandPage(
+                    calculation: Array(rows[start..<min(start + calculationRowsPerPage, rows.count)])
+                ))
+            }
+        }
+        return pages
+    }
+
+    /// Stopa ręczna jest jedna dla całego okresu, więc wystarcza kolumna
+    /// „Dni zwłoki” — wyliczenie dotyczy tylko stawek ustawowych.
+    private static func calculationRows(
+        for document: PaymentDemandDocument
+    ) -> [PaymentDemandCalculationRow] {
+        guard document.kind.includesInterest, !document.interestMode.isManual else { return [] }
+        return document.items.enumerated().flatMap { index, item in
+            item.interestPeriods.map {
+                PaymentDemandCalculationRow(
+                    itemNumber: index + 1, invoiceNumber: item.invoiceNumber, period: $0
+                )
+            }
+        }
+    }
+
+    /// Opis podstawy naliczenia odsetek i wzoru — razem z tabelą wyliczenia
+    /// pozwala odtworzyć każdą kwotę.
+    static func interestNote(for document: PaymentDemandDocument) -> String {
+        let date = PaymentDemandEngine.dateText(document.date)
+        switch document.interestMode {
+        case .manual(let percent):
+            return "Odsetki naliczono według stopy \(PaymentDemandEngine.percentText(percent)) "
+                + "w skali roku, na dzień \(date). Odsetki od faktury = należność × stopa "
+                + "× dni zwłoki / 365, zaokrąglone do grosza."
+        case .statutory(let debtor):
+            let scope = debtor == .publicHealthcare
+                ? " dla dłużnika będącego podmiotem publicznym i podmiotem leczniczym" : ""
+            return "Naliczono odsetki ustawowe za opóźnienie w transakcjach handlowych na dzień \(date), "
+                + "według stóp ogłoszonych w Monitorze Polskim na kolejne półrocza\(scope) (art. 4 pkt 3, "
+                + "art. 11b i 11c ustawy z dnia 8 marca 2013 r. o przeciwdziałaniu nadmiernym opóźnieniom "
+                + "w transakcjach handlowych). Odsetki od faktury = należność × suma (stopa × dni) / 365, "
+                + "zaokrąglone do grosza raz, dla całej faktury; dni i stopy podaje tabela „Wyliczenie odsetek”."
+        }
+    }
 }
 
 // MARK: - Strona dokumentu
 
 private struct PaymentDemandPageView: View {
     let document: PaymentDemandDocument
-    let items: [PaymentDemandItem]
-    let isFirstPage: Bool
-    let isLastPage: Bool
+    let page: PaymentDemandPage
     let pageNumber: Int
     let pageCount: Int
 
@@ -149,7 +235,7 @@ private struct PaymentDemandPageView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            if isFirstPage {
+            if pageNumber == 1 {
                 header
                 Text(title)
                     .font(.title3.weight(.bold))
@@ -161,11 +247,15 @@ private struct PaymentDemandPageView: View {
                     .font(.caption.weight(.semibold))
             }
 
-            itemsTable
-
-            if isLastPage {
+            if !page.items.isEmpty {
+                itemsTable
+            }
+            if page.isClosing {
                 totals
                 footer
+            }
+            if !page.calculation.isEmpty {
+                calculationTable
             }
             if pageCount > 1 {
                 Text("Strona \(pageNumber) z \(pageCount)")
@@ -219,9 +309,9 @@ private struct PaymentDemandPageView: View {
             .font(.system(size: 8, weight: .semibold))
             .foregroundStyle(.secondary)
             Divider()
-            ForEach(Array(items.enumerated()), id: \.offset) { offset, item in
+            ForEach(Array(page.items.enumerated()), id: \.offset) { offset, item in
                 GridRow {
-                    Text("\((pageNumber - 1) * 16 + offset + 1)")
+                    Text("\(page.firstItemNumber + offset)")
                     Text(item.invoiceNumber).gridColumnAlignment(.leading)
                     Text(item.issueDate, format: .dateTime.day().month().year())
                     Text(item.dueDate, format: .dateTime.day().month().year())
@@ -233,6 +323,49 @@ private struct PaymentDemandPageView: View {
                 }
                 .font(.system(size: 9))
             }
+        }
+    }
+
+    /// Dni i stopy każdej faktury w kolejnych półroczach.
+    private var calculationTable: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text("Wyliczenie odsetek — dni opóźnienia i stopy w półroczach")
+                .font(.system(size: 9, weight: .semibold))
+            Grid(alignment: .trailing, horizontalSpacing: 12, verticalSpacing: 3) {
+                GridRow {
+                    Text("Lp.")
+                    Text("Faktura").gridColumnAlignment(.leading)
+                    Text("Okres opóźnienia")
+                    Text("Dni")
+                    Text("Stopa roczna")
+                    Text("Obwieszczenie").gridColumnAlignment(.leading)
+                }
+                .font(.system(size: 8, weight: .semibold))
+                .foregroundStyle(.secondary)
+                ForEach(Array(page.calculation.enumerated()), id: \.offset) { _, row in
+                    GridRow {
+                        Text("\(row.itemNumber)")
+                        Text(row.invoiceNumber).lineLimit(1).truncationMode(.middle)
+                        Text("\(PaymentDemandEngine.dateText(row.period.start))–\(PaymentDemandEngine.dateText(row.period.end))")
+                        Text("\(row.period.days)")
+                        Text(PaymentDemandEngine.percentText(row.period.ratePercent))
+                        Text(sourceText(row.period))
+                    }
+                    .font(.system(size: 8))
+                    .monospacedDigit()
+                }
+            }
+        }
+    }
+
+    /// Stopa przyjęta spoza ogłoszonego okresu jest oznaczona także na
+    /// wydruku — dokument nie może sugerować obwieszczenia, którego nie ma.
+    private func sourceText(_ period: InterestPeriod) -> String {
+        let source = period.source ?? ""
+        switch period.basis {
+        case .announced, .manual: return source
+        case .afterLastAnnouncement: return "\(source) (ostatnie znane)"
+        case .beforeFirstAnnouncement: return "\(source) (najstarsze znane)"
         }
     }
 
@@ -266,7 +399,7 @@ private struct PaymentDemandPageView: View {
     private var footer: some View {
         VStack(alignment: .leading, spacing: 8) {
             if showsInterest {
-                Text("Odsetki naliczono według stopy \(document.annualRatePercent.formatted(.number.precision(.fractionLength(0...2))))% w skali roku, na dzień \(Self.dateFormatter.string(from: document.date)).")
+                Text(PaymentDemandPDFGenerator.interestNote(for: document))
                     .font(.system(size: 8))
                     .foregroundStyle(.secondary)
             }

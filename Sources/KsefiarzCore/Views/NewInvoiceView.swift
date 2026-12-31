@@ -36,6 +36,8 @@ public struct NewInvoiceView: View {
     private var ksefToken: String { tokenStore.token }
     @AppStorage(AppSettingsKeys.environment) private var environmentRaw = KSeFEnvironment.test.rawValue
     @AppStorage(AppSettingsKeys.numberPattern) private var numberPattern = InvoiceNumberGenerator.defaultPattern
+    @AppStorage(AppSettingsKeys.exemptionBasisKind) private var defaultExemptionKindRaw = VATExemptionBasis.Kind.act.rawValue
+    @AppStorage(AppSettingsKeys.exemptionBasisText) private var defaultExemptionText = ""
     @AppStorage(AppSettingsKeys.prepaidForms) private var prepaidFormsRaw = PaymentFormPolicy.encode(PaymentFormPolicy.defaultPrepaidForms)
 
     // Pola formularza.
@@ -52,6 +54,9 @@ public struct NewInvoiceView: View {
     @State private var lines: [InvoiceLineDraft] = [InvoiceLineDraft()]
     @State private var notes = ""
     @State private var invoiceType = "VAT"
+    /// Rodzaj wczytany z dokumentu źródłowego (edycja, korekta, szablon) —
+    /// taka zmiana `invoiceType` nie może czyścić właśnie wczytanych pól.
+    @State private var loadedInvoiceType: String?
     @State private var currency = "PLN"
     @State private var exchangeRate = 0.0
     @State private var splitPayment = false
@@ -65,6 +70,13 @@ public struct NewInvoiceView: View {
     @State private var advanceRefsText = ""
 
     @State private var marginProcedure = ""
+    /// Podstawa zwolnienia z VAT (P_19A/P_19B/P_19C) — używana tylko, gdy
+    /// na fakturze jest pozycja „zw”.
+    @State private var exemptionKind: VATExemptionBasis.Kind = .act
+    @State private var exemptionText = ""
+    /// Stawki dokumentu, który edytujemy/korygujemy — pozostają do wyboru,
+    /// nawet jeśli nie proponujemy ich na nowych fakturach (WDT, eksport, np…).
+    @State private var documentRates: Set<VATRate> = []
     /// Bloki załącznika FA(3) (element Zalacznik).
     @State private var attachments: [FA3AttachmentBlock] = []
     @State private var isFetchingRate = false
@@ -144,9 +156,9 @@ public struct NewInvoiceView: View {
     /// Wybrany tryb wystawienia — tryby offline tworzą dokument lokalnie
     /// z kodami QR i kolejką dosłania (termin zależny od trybu).
     @State private var issueMode: IssueMode = .online
-    /// Komunikat po automatycznym przejściu w tryb offline (brak sieci).
-    @State private var offlineInfoMessage: String?
-    @State private var offlineInfoTitle = "Faktura wystawiona offline"
+    /// Podsumowanie po automatycznym przejściu offline lub błędzie paczki.
+    @State private var completionInfoMessage: String?
+    @State private var completionInfoTitle = "Faktura wystawiona offline"
     @State private var showingTemplateName = false
     @State private var templateName = ""
 
@@ -297,8 +309,26 @@ public struct NewInvoiceView: View {
                 .filter { !$0.isEmpty },
             marginProcedure: marginProcedure,
             attachments: attachments,
+            exemptionBasis: VATExemptionBasis(kind: exemptionKind, text: exemptionText).normalized,
             correction: correctionInfo
         )
+    }
+
+    /// Ustawia rodzaj z dokumentu źródłowego. `onChange` uruchamia się tylko
+    /// przy faktycznej zmianie wartości, więc tylko wtedy ją oznaczamy.
+    private func loadInvoiceType(_ type: String) {
+        if type != invoiceType { loadedInvoiceType = type }
+        invoiceType = type
+    }
+
+    /// Wypełnia podstawę zwolnienia danymi dokumentu źródłowego, a gdy ich
+    /// nie ma — domyślną z Ustawień (wpisaną wcześniej przez użytkownika).
+    private func prefillExemptionBasis(_ basis: VATExemptionBasis?) {
+        let resolved = basis ?? VATExemptionBasis(
+            kindRaw: defaultExemptionKindRaw, text: defaultExemptionText
+        )
+        exemptionKind = resolved?.kind ?? .act
+        exemptionText = resolved?.normalizedText ?? ""
     }
 
     /// Pobiera kurs średni NBP z dnia poprzedzającego datę sprzedaży
@@ -481,6 +511,7 @@ public struct NewInvoiceView: View {
                             products: dictionaryProducts,
                             currencyCode: currency,
                             isRR: isRR,
+                            documentRates: documentRates,
                             canDelete: lines.count > 1
                         ) {
                             lines.removeAll { $0.id == line.id }
@@ -493,11 +524,31 @@ public struct NewInvoiceView: View {
                     }
                 }
 
+                if draft.hasExemptLines {
+                    Section("Zwolnienie z VAT") {
+                        Picker("Rodzaj podstawy", selection: $exemptionKind) {
+                            ForEach(VATExemptionBasis.Kind.allCases) { kind in
+                                Text(kind.displayName).tag(kind)
+                            }
+                        }
+                        TextField(
+                            "Podstawa zwolnienia",
+                            text: $exemptionText,
+                            prompt: Text(exemptionKind.example),
+                            axis: .vertical
+                        )
+                        .lineLimit(1...3)
+                        Text("Pozycja „zw” wymaga wskazania podstawy zwolnienia (pole \(exemptionKind.elementName), art. 106e ust. 1 pkt 19 ustawy o VAT). Domyślną treść ustawisz w Ustawieniach → Firma.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
                 Section("Uwagi") {
                     TextEditor(text: $notes)
                         .frame(minHeight: 56)
                         .font(.body)
-                    Text("Dopisek drukowany na fakturze (w XML: stopka faktury) — np. podstawa zwolnienia z VAT, informacja o mechanizmie podzielonej płatności.")
+                    Text("Dopisek drukowany na fakturze (w XML: stopka faktury) — np. numer zamówienia, informacja o mechanizmie podzielonej płatności.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -515,7 +566,7 @@ public struct NewInvoiceView: View {
                             Label("Dodaj blok załącznika", systemImage: "paperclip")
                         }
                         if !attachments.isEmpty {
-                            Text("⚠️ Wystawianie faktur z załącznikiem wymaga wcześniejszego zgłoszenia w e-Urzędzie Skarbowym (wymóg KSeF 2.0). Każdy blok musi mieć co najmniej jedną parę metadanych.")
+                            Text("Fakturę z załącznikiem aplikacja wyśle w sesji wsadowej, także przy dosyłaniu offline. Wymaga to wcześniejszego zgłoszenia w e-Urzędzie Skarbowym. Każdy blok musi mieć co najmniej jedną parę metadanych.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -641,6 +692,7 @@ public struct NewInvoiceView: View {
                 }
             }
             .formStyle(.grouped)
+            .disabled(isSending)
 
             Divider()
 
@@ -649,6 +701,7 @@ public struct NewInvoiceView: View {
             // arkusz rozszerza się do pełnych podpisów zamiast je skracać.
             HStack {
                 Button("Anuluj", role: .cancel) { dismiss() }
+                    .disabled(isSending)
                     .keyboardShortcut(.cancelAction)
                     .fixedSize()
                 if !isCorrectionDocument {
@@ -691,6 +744,7 @@ public struct NewInvoiceView: View {
             }
             .padding()
         }
+        .interactiveDismissDisabled(isSending)
         .navigationTitle(formTitle)
         .frame(minWidth: 820, minHeight: 700)
         // Pozycja z załącznika 15 (ze słownika) podpowiada włączenie MPP;
@@ -700,8 +754,13 @@ public struct NewInvoiceView: View {
         }
         // Zmiana rodzaju dokumentu przegenerowuje numer (każdy rodzaj ma
         // własną serię), ale nie nadpisuje numeru wpisanego ręcznie.
-        .onChange(of: invoiceType) { _, _ in
-            if isRR {
+        .onChange(of: invoiceType) { oldType, newType in
+            let comesFromDocument = loadedInvoiceType == newType
+            loadedInvoiceType = nil
+            if comesFromDocument {
+                // Dane pochodzą z dokumentu: rachunek rolnika, forma płatności
+                // i stawki zostają bez zmian.
+            } else if isRR {
                 paymentForm = .transfer
                 paymentBankAccount = ""
                 attachments = []
@@ -710,11 +769,13 @@ public struct NewInvoiceView: View {
                 // FA_RR(1) nie ma adnotacji P_17 — tryby się wykluczają.
                 isSelfInvoicing = false
                 for index in lines.indices {
-                    lines[index].vatRate = .rr
+                    if !lines[index].vatRate.isFlatRateRefund { lines[index].vatRate = .rr }
                     lines[index].ossRate = nil
                 }
-            } else {
-                for index in lines.indices where lines[index].vatRate == .rr || lines[index].vatRate == .rrHistorical {
+            } else if oldType == "VAT_RR" {
+                // Tylko po faktycznym przejściu z RR — 7% bywa też historyczną
+                // stawką zwykłej faktury, której korekta nie może zmienić.
+                for index in lines.indices where lines[index].vatRate.isFlatRateRefund {
                     lines[index].vatRate = .standard
                 }
             }
@@ -739,6 +800,7 @@ public struct NewInvoiceView: View {
             prefillFromEditedInvoice()
             prefillFromCorrectedInvoice()
             prefillFromInitialDraft()
+            if exemptionText.isEmpty { prefillExemptionBasis(nil) }
             if paymentBankAccount.isEmpty, !swapsParties { paymentBankAccount = defaultBankAccount }
             prefillInvoiceNumber()
             loadContractors()
@@ -767,15 +829,15 @@ public struct NewInvoiceView: View {
             Text(errorMessage ?? "")
         }
         .alert(
-            offlineInfoTitle,
+            completionInfoTitle,
             isPresented: Binding(
-                get: { offlineInfoMessage != nil },
-                set: { if !$0 { offlineInfoMessage = nil; onCompleted?(); dismiss() } }
+                get: { completionInfoMessage != nil },
+                set: { if !$0 { completionInfoMessage = nil; onCompleted?(); dismiss() } }
             )
         ) {
             Button("OK", role: .cancel) {}
         } message: {
-            Text(offlineInfoMessage ?? "")
+            Text(completionInfoMessage ?? "")
         }
     }
 
@@ -808,7 +870,7 @@ public struct NewInvoiceView: View {
         guard let initial = initialDraft, buyerName.isEmpty else { return }
         invoiceNumber = initial.invoiceNumber
         issueDate = initial.issueDate
-        invoiceType = initial.invoiceType
+        loadInvoiceType(initial.invoiceType)
         isSelfInvoicing = initial.isSelfInvoicing
         if initial.isRR || initial.isSelfInvoicing {
             // W szkicu sprzedawcą jest kontrahent (rolnik/dostawca) —
@@ -838,6 +900,8 @@ public struct NewInvoiceView: View {
         advanceRefsText = initial.advanceInvoiceRefs.joined(separator: "\n")
         marginProcedure = initial.marginProcedure
         attachments = initial.attachments
+        prefillExemptionBasis(initial.exemptionBasis)
+        documentRates = Set(lines.map(\.vatRate))
     }
 
     private func saveTemplate() {
@@ -852,7 +916,7 @@ public struct NewInvoiceView: View {
         guard let editing = editingInvoice, invoiceNumber.isEmpty else { return }
         invoiceNumber = editing.invoiceNumber
         issueDate = editing.issueDate
-        invoiceType = InvoiceDraft.baseType(for: editing.documentTypeRaw)
+        loadInvoiceType(InvoiceDraft.baseType(for: editing.documentTypeRaw))
         isSelfInvoicing = editing.isSelfInvoicing && !editing.isRR
         // Dokumenty z zamianą ról (RR, samofaktura) trzymają kontrahenta
         // po stronie sprzedawcy.
@@ -886,7 +950,7 @@ public struct NewInvoiceView: View {
                 unit: line.unit,
                 quantity: line.quantity,
                 unitNetPrice: line.unitNetPrice,
-                vatRate: VATRate(rawValue: line.vatRate) ?? .standard,
+                vatRate: VATRate(stored: line.vatRate),
                 cnPkwiu: line.cnPkwiu,
                 gtu: line.gtu,
                 procedure: line.procedure,
@@ -897,13 +961,15 @@ public struct NewInvoiceView: View {
         if !storedLines.isEmpty {
             lines = storedLines
         }
+        prefillExemptionBasis(editing.documentExemptionBasis)
+        documentRates = Set(storedLines.map(\.vatRate))
     }
 
     /// Przy korekcie wypełnia formularz danymi faktury pierwotnej.
     /// Typ oryginału decyduje o rodzaju korekty (ZAL→KOR_ZAL, ROZ→KOR_ROZ).
     private func prefillFromCorrectedInvoice() {
         guard let original = correctingInvoice, buyerName.isEmpty else { return }
-        invoiceType = InvoiceDraft.baseType(for: original.documentTypeRaw)
+        loadInvoiceType(InvoiceDraft.baseType(for: original.documentTypeRaw))
         // Korekta samofaktury pozostaje samofakturą (adnotacja P_17
         // i role stron jak w dokumencie pierwotnym). Sprzedaż z adnotacją
         // samofakturowania korygujemy już jako zwykłą własną korektę.
@@ -925,7 +991,7 @@ public struct NewInvoiceView: View {
                 unit: line.unit,
                 quantity: line.quantity,
                 unitNetPrice: line.unitNetPrice,
-                vatRate: VATRate(rawValue: line.vatRate) ?? .standard,
+                vatRate: VATRate(stored: line.vatRate),
                 cnPkwiu: line.cnPkwiu,
                 gtu: line.gtu,
                 procedure: line.procedure,
@@ -936,6 +1002,8 @@ public struct NewInvoiceView: View {
         if !originalLines.isEmpty {
             lines = originalLines
         }
+        prefillExemptionBasis(original.documentExemptionBasis)
+        documentRates = Set(originalLines.map(\.vatRate))
     }
 
     /// Wzorzec numeracji właściwy dla bieżącego rodzaju dokumentu —
@@ -1023,6 +1091,10 @@ public struct NewInvoiceView: View {
     /// dokumentu już zapisanego w bazie (przy edycji własny numer faktury
     /// jest oczywiście dozwolony).
     private func validate() -> Bool {
+        if let editingInvoice, !editingInvoice.isLocalOnly || InvoiceSendEngine.isSending(editingInvoice) {
+            errorMessage = KSeFError.invoiceAlreadySubmitted.localizedDescription
+            return false
+        }
         validationErrors = InvoiceValidator.validate(draft, existingNumbers: existingNumbers())
         return validationErrors.isEmpty
     }
@@ -1043,7 +1115,8 @@ public struct NewInvoiceView: View {
     private func saveLocally() {
         guard validate() else { return }
         let xml = FA2XMLGenerator.generateXML(for: draft)
-        let invoice = persist(ksefId: nil, sessionReference: nil, xml: xml)
+        let invoice = persist(draft, xml: xml)
+        try? modelContext.save()
         onCreatedInvoice?(invoice)
         onCompleted?()
         dismiss()
@@ -1062,13 +1135,9 @@ public struct NewInvoiceView: View {
         guard validate() else { return }
         let xml = FA2XMLGenerator.generateXML(for: draft)
         let environment = KSeFEnvironment(rawValue: environmentRaw) ?? .test
-        let invoice = persist(
-            ksefId: nil,
-            sessionReference: nil,
-            submissionStatus: .offlinePending,
-            environmentRaw: environment.rawValue,
-            xml: xml
-        )
+        let invoice = persist(draft, xml: xml)
+        invoice.ksefSubmissionStatus = .offlinePending
+        invoice.ksefEnvironmentRaw = environment.rawValue
         invoice.isOfflineMode = true
         invoice.offlineReason = reason
         invoice.offlineHashBase64 = KSeFCrypto.sha256Base64(Data(xml.utf8))
@@ -1081,11 +1150,11 @@ public struct NewInvoiceView: View {
         let deadline = invoice.offlineSendDeadline
             .map { FA2Format.dateFormatter.string(from: $0) } ?? reason.deadlineDescription
         if automatic {
-            offlineInfoTitle = "Faktura wystawiona: \(reason.displayName)"
+            completionInfoTitle = "Faktura wystawiona: \(reason.displayName)"
             let source = reason == .offline24
                 ? "Brak połączenia z KSeF nie był potwierdzony aktywnym komunikatem MF, dlatego zastosowano offline24."
                 : "Aktywny komunikat Latarni MF potwierdził właściwy tryb i powiązał dokument ze zdarzeniem."
-            offlineInfoMessage = "Wysyłka online nie powiodła się, więc dokument został wystawiony offline. \(source) Zostanie dosłany automatycznie — termin: \(deadline). Na wydruku znajdą się wymagane kody QR."
+            completionInfoMessage = "Wysyłka online nie powiodła się, więc dokument został wystawiony offline. \(source) Zostanie dosłany automatycznie — termin: \(deadline). Na wydruku znajdą się wymagane kody QR."
         } else {
             onCompleted?()
             dismiss()
@@ -1103,7 +1172,7 @@ public struct NewInvoiceView: View {
     /// Wysyła fakturę do KSeF i zapisuje ją z nadanym numerem referencyjnym.
     @MainActor
     private func sendToKSeF() async {
-        guard validate() else { return }
+        guard !isSending, validate() else { return }
         guard !sellerNIP.isEmpty, !ksefToken.isEmpty || KSeFCertificateStore.shared.authenticationCertificate != nil else {
             errorMessage = KSeFError.missingCredentials.localizedDescription
             return
@@ -1115,29 +1184,25 @@ public struct NewInvoiceView: View {
         let service = KSeFService(environment: environment, nip: sellerNIP, authToken: ksefToken, certificate: KSeFCertificateStore.shared.authenticationCertificate)
 
         do {
-            let result = try await service.sendInvoice(draft)
-            let invoice = persist(
-                ksefId: result.ksefNumber,
-                sessionReference: result.sessionReferenceNumber,
-                invoiceReference: result.invoiceReferenceNumber,
-                submissionStatus: result.processingResult.status,
-                environmentRaw: environment.rawValue,
-                xml: result.xml
-            )
-            invoice.ksefStatusCode = result.processingResult.statusCode
-            invoice.ksefStatusDescription = result.processingResult.description
-            invoice.ksefLastCheckedAt = .now
-            invoice.ksefAcceptedAt = result.processingResult.acquisitionDate
+            let snapshot = draft
+            let invoice = try await InvoiceSendEngine.send(snapshot, existing: editingInvoice, using: service) { xml in
+                persist(snapshot, xml: xml)
+            }
             try? modelContext.save()
             // Przy numerze nadanym od razu próbujemy również zachować UPO.
             // Brak gotowego UPO nie blokuje wysyłki — automat ponowi próbę.
-            if result.ksefNumber != nil {
+            if invoice.ksefId != nil {
                 _ = try? await InvoiceSubmissionStatusEngine.refresh(invoice, using: service)
                 try? modelContext.save()
             }
             onCreatedInvoice?(invoice)
-            onCompleted?()
-            dismiss()
+            if invoice.isLocalOnly {
+                completionInfoTitle = "Faktura pozostała lokalna"
+                completionInfoMessage = invoice.ksefStatusDescription ?? "KSeF nie przyjął paczki."
+            } else {
+                onCompleted?()
+                dismiss()
+            }
         } catch {
             // Brak łączności z KSeF nie blokuje wystawienia: dokument
             // przechodzi w tryb wskazany przez aktywny komunikat MF, a przy
@@ -1150,55 +1215,18 @@ public struct NewInvoiceView: View {
         }
     }
 
-    /// Zapisuje szkic: aktualizuje edytowaną fakturę lub tworzy nową.
-    @discardableResult
-    private func persist(
-        ksefId: String?,
-        sessionReference: String?,
-        invoiceReference: String? = nil,
-        submissionStatus: KSeFSubmissionStatus? = nil,
-        environmentRaw: String = "",
-        xml: String
-    ) -> Invoice {
-        let invoice: Invoice
-        if let editing = editingInvoice {
-            update(
-                editing,
-                ksefId: ksefId,
-                sessionReference: sessionReference,
-                invoiceReference: invoiceReference,
-                submissionStatus: submissionStatus,
-                environmentRaw: environmentRaw,
-                xml: xml
-            )
-            invoice = editing
-        } else {
-            invoice = insertInvoice(
-                ksefId: ksefId,
-                sessionReference: sessionReference,
-                invoiceReference: invoiceReference,
-                submissionStatus: submissionStatus,
-                environmentRaw: environmentRaw,
-                xml: xml
-            )
+    /// Ten sam szkic jest podstawą XML i rekordu SwiftData, również gdy
+    /// wysyłka trwa dłużej. Zapis kontekstu następuje po nadaniu stanu.
+    private func persist(_ draft: InvoiceDraft, xml: String) -> Invoice {
+        if let editingInvoice {
+            update(editingInvoice, draft: draft, xml: xml)
+            return editingInvoice
         }
-        // Jawny zapis zamiast czekania na autosave: faktura (zwłaszcza
-        // z nadanym numerem KSeF) musi natychmiast trafić na dysk,
-        // a @Query list odświeża się dopiero przy zapisie kontekstu.
-        try? modelContext.save()
-        return invoice
+        return insertInvoice(draft, xml: xml)
     }
 
     /// Aktualizuje lokalnie zapisaną fakturę danymi z formularza.
-    private func update(
-        _ invoice: Invoice,
-        ksefId: String?,
-        sessionReference: String?,
-        invoiceReference: String?,
-        submissionStatus: KSeFSubmissionStatus?,
-        environmentRaw: String,
-        xml: String
-    ) {
+    private func update(_ invoice: Invoice, draft: InvoiceDraft, xml: String) {
         invoice.invoiceNumber = draft.invoiceNumber
         invoice.issueDate = draft.issueDate
         invoice.sellerName = draft.sellerName
@@ -1227,12 +1255,8 @@ public struct NewInvoiceView: View {
         // przenieść dokument między sprzedażą a zakupami.
         invoice.kind = draft.isRR || draft.isSelfInvoicing ? .purchase : .sales
         invoice.attachmentJSON = draft.attachments.encodedJSON()
+        invoice.exemptionBasis = draft.effectiveExemptionBasis
         invoice.rawXmlContent = xml
-        if let ksefId { invoice.ksefId = ksefId }
-        if let sessionReference { invoice.ksefSessionReference = sessionReference }
-        if let invoiceReference { invoice.ksefInvoiceReference = invoiceReference }
-        if let submissionStatus { invoice.ksefSubmissionStatus = submissionStatus }
-        if !environmentRaw.isEmpty { invoice.ksefEnvironmentRaw = environmentRaw }
         invoice.lines = draft.lines.enumerated().map { offset, line in
             InvoiceLine(
                 index: offset + 1,
@@ -1254,16 +1278,8 @@ public struct NewInvoiceView: View {
     }
 
     /// Zapisuje model SwiftData z bieżącego szkicu wraz z pozycjami.
-    private func insertInvoice(
-        ksefId: String?,
-        sessionReference: String?,
-        invoiceReference: String?,
-        submissionStatus: KSeFSubmissionStatus?,
-        environmentRaw: String,
-        xml: String
-    ) -> Invoice {
+    private func insertInvoice(_ draft: InvoiceDraft, xml: String) -> Invoice {
         let invoice = Invoice(
-            ksefId: ksefId,
             invoiceNumber: draft.invoiceNumber,
             issueDate: draft.issueDate,
             sellerName: draft.sellerName,
@@ -1284,10 +1300,6 @@ public struct NewInvoiceView: View {
             correctedInvoiceNumber: draft.correction?.originalNumber,
             correctedInvoiceKsefId: draft.correction?.originalKsefNumber,
             correctedInvoiceIssueDate: draft.correction?.originalIssueDate,
-            ksefSessionReference: sessionReference,
-            ksefInvoiceReference: invoiceReference,
-            ksefSubmissionStatus: submissionStatus,
-            ksefEnvironmentRaw: environmentRaw,
             notes: draft.notes,
             currency: draft.currency,
             exchangeRate: draft.exchangeRate,
@@ -1299,6 +1311,7 @@ public struct NewInvoiceView: View {
             kind: draft.isRR || draft.isSelfInvoicing ? .purchase : .sales
         )
         invoice.attachmentJSON = draft.attachments.encodedJSON()
+        invoice.exemptionBasis = draft.effectiveExemptionBasis
         modelContext.insert(invoice)
         // Pozycje przypisywane po wstawieniu do kontekstu (relacja SwiftData).
         invoice.lines = draft.lines.enumerated().map { offset, line in
@@ -1334,6 +1347,8 @@ struct InvoiceLineEditor: View {
     var currencyCode: String = "PLN"
     /// VAT RR ma osobne stawki i wymagane pole klasy/jakości (P_6C).
     var isRR: Bool = false
+    /// Stawki edytowanego/korygowanego dokumentu spoza zwykłej oferty.
+    var documentRates: Set<VATRate> = []
     let canDelete: Bool
     let onDelete: () -> Void
 
@@ -1381,13 +1396,15 @@ struct InvoiceLineEditor: View {
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 100)
                 Picker(isRR ? "Zwrot" : "VAT", selection: $line.vatRate) {
-                    ForEach(VATRate.allCases.filter { rate in
-                        isRR ? (rate == .rr || rate == .rrHistorical) : (rate != .rr && rate != .rrHistorical)
-                    }) { rate in
+                    ForEach(VATRate.choices(
+                        base: isRR ? VATRate.flatRateRefunds : VATRate.issuable,
+                        documentRates: isRR ? [] : documentRates,
+                        current: line.vatRate
+                    )) { rate in
                         Text(rate.displayName).tag(rate)
                     }
                 }
-                .frame(width: 110)
+                .frame(width: 130)
                 .disabled(line.ossRate != nil)
                 if !isRR {
                     TextField("OSS %", value: $line.ossRate, format: .number)

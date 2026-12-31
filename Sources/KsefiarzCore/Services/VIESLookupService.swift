@@ -80,7 +80,7 @@ public struct VIESLookupService {
     private let baseURL: URL
 
     public init(
-        transport: HTTPTransport = URLSession.shared,
+        transport: HTTPTransport = AppHTTP.session,
         baseURL: URL = URL(string: "https://ec.europa.eu/taxation_customs/vies/rest-api")!
     ) {
         self.transport = transport

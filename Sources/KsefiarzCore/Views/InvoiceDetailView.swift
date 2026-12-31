@@ -30,7 +30,7 @@ public struct InvoiceDetailView: View {
     /// Podgląd surowego XML — domyślnie zwinięty (rzadko potrzebny).
     @State private var isXMLExpanded = false
     @State private var isVerifyingAccount = false
-    @State private var accountVerification: (isValid: Bool, message: String)?
+    @State private var accountVerification: WhiteListAccountVerdict?
     /// Formularz nowej wpłaty (historia wpłat).
     @State private var newPaymentAmount: Double?
     @State private var newPaymentDate = Date.now
@@ -345,11 +345,21 @@ public struct InvoiceDetailView: View {
                                 Text(line.netAmount, format: .currency(code: invoice.currency)).monospacedDigit()
                                 // Pozycja OSS pokazuje stawkę państwa konsumpcji.
                                 Text(line.ossRate.map { "OSS \(FA2Format.percent($0))%" }
-                                    ?? VATRate(rawValue: line.vatRate)?.displayName
-                                    ?? line.vatRate)
+                                    ?? VATRate.displayName(stored: line.vatRate))
                             }
                             .font(.callout)
                         }
+                    }
+                }
+            }
+
+            if invoice.hasExemptLines {
+                Section("Zwolnienie z VAT") {
+                    if let basis = invoice.documentExemptionBasis {
+                        LabeledContent(basis.kind.displayName, value: basis.normalizedText)
+                    } else {
+                        Text("Dokument nie zawiera podstawy zwolnienia (P_19A–P_19C).")
+                            .foregroundStyle(.secondary)
                     }
                 }
             }
@@ -427,10 +437,9 @@ public struct InvoiceDetailView: View {
                             if let accountVerification {
                                 Label(
                                     accountVerification.message,
-                                    systemImage: accountVerification.isValid
-                                        ? "checkmark.seal.fill" : "exclamationmark.triangle.fill"
+                                    systemImage: ContractorVerificationView.icon(for: accountVerification.severity)
                                 )
-                                .foregroundStyle(accountVerification.isValid ? .green : .red)
+                                .foregroundStyle(ContractorVerificationView.color(for: accountVerification.severity))
                                 .font(.callout)
                             }
                         }
@@ -665,6 +674,7 @@ public struct InvoiceDetailView: View {
     /// Wysyła lokalnie zapisaną fakturę do KSeF i zapisuje nadane numery.
     @MainActor
     private func sendToKSeF() async {
+        guard !isSendingToKSeF else { return }
         guard !myNIP.isEmpty, !ksefToken.isEmpty || KSeFCertificateStore.shared.authenticationCertificate != nil else {
             errorMessage = KSeFError.missingCredentials.localizedDescription
             return
@@ -675,22 +685,14 @@ public struct InvoiceDetailView: View {
         let environment = KSeFEnvironment(rawValue: environmentRaw) ?? .test
         let service = KSeFService(environment: environment, nip: myNIP, authToken: ksefToken, certificate: KSeFCertificateStore.shared.authenticationCertificate)
         do {
-            let result = try await service.sendInvoice(InvoiceDraft(from: invoice))
-            invoice.ksefId = result.ksefNumber
-            invoice.ksefSessionReference = result.sessionReferenceNumber
-            invoice.ksefInvoiceReference = result.invoiceReferenceNumber
-            invoice.ksefSubmissionStatus = result.processingResult.status
-            invoice.ksefStatusCode = result.processingResult.statusCode
-            invoice.ksefStatusDescription = result.processingResult.description
-            invoice.ksefLastCheckedAt = .now
-            invoice.ksefAcceptedAt = result.processingResult.acquisitionDate
-            invoice.ksefEnvironmentRaw = environment.rawValue
-            invoice.rawXmlContent = result.xml
+            _ = try await InvoiceSendEngine.send(InvoiceDraft(from: invoice), existing: invoice, using: service) { _ in
+                invoice
+            }
             // Jawny zapis — numery z KSeF muszą natychmiast trafić na dysk
             // (bez nich nie pobierzemy UPO), a listy odświeżają się
             // dopiero przy zapisie kontekstu.
             try? modelContext.save()
-            if result.ksefNumber != nil {
+            if invoice.ksefId != nil {
                 _ = try? await InvoiceSubmissionStatusEngine.refresh(invoice, using: service)
                 try? modelContext.save()
             }
@@ -957,6 +959,7 @@ public struct InvoiceDetailView: View {
     /// (jego skrót widnieje w kodach QR na przekazanym egzemplarzu).
     @MainActor
     private func sendOfflineNow() async {
+        guard !isSendingToKSeF else { return }
         guard !myNIP.isEmpty, !ksefToken.isEmpty || KSeFCertificateStore.shared.authenticationCertificate != nil else {
             errorMessage = KSeFError.missingCredentials.localizedDescription
             return
@@ -967,7 +970,8 @@ public struct InvoiceDetailView: View {
         let environment = KSeFEnvironment(rawValue: environmentRaw) ?? .test
         let service = KSeFService(environment: environment, nip: myNIP, authToken: ksefToken, certificate: KSeFCertificateStore.shared.authenticationCertificate)
         do {
-            _ = try await OfflineQueueEngine.send(invoice, using: service)
+            try ensureMatchingEnvironment()
+            _ = try await OfflineQueueEngine.send(invoice, using: service, environmentRaw: environment.rawValue)
             try? modelContext.save()
             if invoice.ksefId != nil {
                 _ = try? await InvoiceSubmissionStatusEngine.refresh(invoice, using: service)
@@ -987,11 +991,9 @@ public struct InvoiceDetailView: View {
             let onList = try await ContractorLookupService().verifyAccount(
                 nip: invoice.sellerNIP, account: account
             )
-            accountVerification = onList
-                ? (true, "Rachunek na białej liście (stan na dziś).")
-                : (false, "Rachunku BRAK na białej liście — zweryfikuj przed przelewem!")
+            accountVerification = onList ? .listed : .notListed
         } catch {
-            accountVerification = (false, error.localizedDescription)
+            accountVerification = .unverified(error.localizedDescription)
         }
     }
 

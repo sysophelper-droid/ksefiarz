@@ -129,9 +129,6 @@ public enum JPKFAGenerator {
     /// Namespace oficjalnej schemy JPK_FA(4) (obowiązuje od 1.04.2022).
     public static let namespace = "http://jpk.mf.gov.pl/wzor/2022/02/17/02171/"
 
-    /// Stawki dopuszczone w polu P_12 wiersza (enum XSD).
-    static let allowedP12 = ["23", "22", "8", "7", "5", "4", "3", "0", "zw", "oo", "np"]
-
     /// Kody krajów UE dopuszczone w P_4A/P_5A (enum TKodyKrajowUE z XSD —
     /// zawiera też GB oraz XI; Grecja występuje wyłącznie jako EL).
     static let euPrefixes: Set<String> = [
@@ -149,6 +146,7 @@ public enum JPKFAGenerator {
         var netOutside = 0.0; var vatOutside = 0.0 // P_13_5 / P_14_5
         var net0 = 0.0                        // P_13_6
         var netExempt = 0.0                   // P_13_7
+        var hasExempt = false                 // P_19
         var hasReverseCharge = false          // P_18
     }
 
@@ -339,35 +337,32 @@ public enum JPKFAGenerator {
                 buckets.vatOutside += line.vatAmount
                 continue
             }
-            switch line.vatRate {
-            case "23", "22":
+            let rate = VATRate(stored: line.vatRate)
+            if rate.requiresReverseChargeNote { buckets.hasReverseCharge = true }
+            switch rate {
+            case .standard, .standardHistorical:
                 buckets.net23 += line.netAmount; buckets.vat23 += line.vatAmount
-            case "8", "7":
+            case .reducedFirst, .rr:
                 buckets.net8 += line.netAmount; buckets.vat8 += line.vatAmount
-            case "5":
+            case .reducedSecond:
                 buckets.net5 += line.netAmount; buckets.vat5 += line.vatAmount
-            case "4", "3":
+            case .taxiFlatRate, .taxiFlatRateStatutory, .reverseCharge:
                 buckets.netThird += line.netAmount; buckets.vatThird += line.vatAmount
-            case "oo":
-                buckets.netThird += line.netAmount; buckets.vatThird += line.vatAmount
-                buckets.hasReverseCharge = true
-            case "np":
+            case .outsideCountry, .outsideCountryEUService, .outsideCountryUnspecified:
                 buckets.netOutside += line.netAmount; buckets.vatOutside += line.vatAmount
-            case "0":
+            case .zero, .zeroIntraCommunity, .zeroExport:
                 buckets.net0 += line.netAmount
-            case "zw":
+            case .exempt:
                 buckets.netExempt += line.netAmount
-            case "6.5":
-                // Historyczna stawka zryczałtowanego zwrotu nie występuje
-                // na zwykłej fakturze sprzedażowej i nie należy do enum P_12.
-                buckets.net8 += line.netAmount; buckets.vat8 += line.vatAmount
+                buckets.hasExempt = true
+            case .rrHistorical, .unrecognized:
+                // Struktura nie ma pola dla takiej stawki — kwoty zostają
+                // w P_15 i w wierszu, ale nie udają stawki podstawowej.
+                let label = rate == .rrHistorical
+                    ? "stawka VAT RR (6,5%) na dokumencie sprzedażowym"
+                    : "nieznana stawka „\(line.vatRate)”"
                 warnings.append(
-                    "Faktura \(invoice.invoiceNumber): stawka VAT RR (\(line.vatRate)%) na dokumencie sprzedażowym wykazana jako stawka obniżona pierwsza."
-                )
-            default:
-                buckets.net23 += line.netAmount; buckets.vat23 += line.vatAmount
-                warnings.append(
-                    "Faktura \(invoice.invoiceNumber): nieznana stawka „\(line.vatRate)” wykazana jako podstawowa."
+                    "Faktura \(invoice.invoiceNumber), pozycja „\(line.name)”: \(label) — kwot netto \(amount(line.netAmount)) i VAT \(amount(line.vatAmount)) nie ujęto w polach P_13_x/P_14_x, uzupełnij je ręcznie."
                 )
             }
         }
@@ -458,18 +453,22 @@ public enum JPKFAGenerator {
             xml += "    <P_13_7>\(amount(buckets.netExempt))</P_13_7>\n"
         }
         xml += "    <P_15>\(amount(invoice.grossAmount))</P_15>\n"
-        // Metoda kasowa nie jest modelowana. Odwrotne obciążenie można
-        // jednoznacznie odtworzyć z zachowanej na pozycji stawki „oo”.
+        // Metoda kasowa nie jest modelowana. Odwrotne obciążenie wynika
+        // z zachowanej na pozycji stawki („oo”, „np II”).
         xml += "    <P_16>false</P_16>\n"
         xml += "    <P_17>\(invoice.isSelfInvoicing ? "true" : "false")</P_17>\n"
         xml += "    <P_18>\(buckets.hasReverseCharge ? "true" : "false")</P_18>\n"
         xml += "    <P_18A>\(invoice.splitPayment ? "true" : "false")</P_18A>\n"
-        let exempt = buckets.netExempt != 0
-        xml += "    <P_19>\(exempt ? "true" : "false")</P_19>\n"
-        if exempt {
-            warnings.append(
-                "Faktura \(invoice.invoiceNumber): sprzedaż zwolniona — aplikacja nie przechowuje podstawy zwolnienia, pola P_19A–P_19C pozostały puste (uzupełnij na wezwanie organu, jeśli wymagane)."
-            )
+        xml += "    <P_19>\(buckets.hasExempt ? "true" : "false")</P_19>\n"
+        if buckets.hasExempt {
+            if let basis = invoice.documentExemptionBasis {
+                let element = basis.kind.elementName
+                xml += "    <\(element)>\(escape(clip(basis.normalizedText, max: 256)))</\(element)>\n"
+            } else {
+                warnings.append(
+                    "Faktura \(invoice.invoiceNumber): sprzedaż zwolniona bez zapisanej podstawy zwolnienia — pola P_19A–P_19C pozostały puste (uzupełnij je przed przekazaniem pliku)."
+                )
+            }
         }
         xml += "    <P_20>false</P_20>\n"
         xml += "    <P_21>false</P_21>\n"
@@ -582,8 +581,8 @@ public enum JPKFAGenerator {
         if let ossRate = line.ossRate {
             // Pozycja OSS: stawka państwa konsumpcji w P_12_XII zamiast P_12.
             xml += "    <P_12_XII>\(percent(ossRate))</P_12_XII>\n"
-        } else if allowedP12.contains(line.vatRate) {
-            xml += "    <P_12>\(line.vatRate)</P_12>\n"
+        } else if let code = VATRate(stored: line.vatRate).jpkFACode {
+            xml += "    <P_12>\(code)</P_12>\n"
         } else {
             warnings.append(
                 "Faktura \(invoice.invoiceNumber), pozycja „\(line.name)”: stawka „\(line.vatRate)” spoza słownika P_12 — pole stawki w wierszu pominięto."
@@ -624,8 +623,8 @@ public enum JPKFAGenerator {
             xml += "      <P_11VatZ>\(amount(line.vatAmount))</P_11VatZ>\n"
             if let ossRate = line.ossRate {
                 xml += "      <P_12Z_XII>\(percent(ossRate))</P_12Z_XII>\n"
-            } else if allowedP12.contains(line.vatRate) {
-                xml += "      <P_12Z>\(line.vatRate)</P_12Z>\n"
+            } else if let code = VATRate(stored: line.vatRate).jpkFACode {
+                xml += "      <P_12Z>\(code)</P_12Z>\n"
             } else {
                 warnings.append(
                     "Faktura \(invoice.invoiceNumber), pozycja „\(line.name)”: stawka „\(line.vatRate)” spoza słownika P_12Z — pole stawki w zamówieniu pominięto."

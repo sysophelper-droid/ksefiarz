@@ -109,6 +109,9 @@ public struct BackupInvoice: Codable, Equatable, Sendable {
     public var collectionDemandAt: Date?
     public var collectionInterestNoteAt: Date?
     public var collectionEPUAt: Date?
+    /// Pola od wersji 15 — podstawa zwolnienia z VAT (P_19A/P_19B/P_19C).
+    public var exemptionBasisKindRaw: String?
+    public var exemptionBasisText: String?
 }
 
 /// Pozycja proformy w kopii zapasowej.
@@ -273,13 +276,15 @@ public struct BackupFile: Codable, Sendable {
 /// pobierania wszystkiego z KSeF.
 public enum BackupService {
 
-    /// Bieżąca wersja formatu pliku (14: windykacja — daty działań na
+    /// Bieżąca wersja formatu pliku (15: podstawa zwolnienia z VAT na
+    /// fakturze i w ustawieniach oraz kody stawek FA(3) — „0” ze starszych
+    /// kopii jest odczytywane jako „0 KR”; 14: windykacja — daty działań na
     /// fakturze i ustawienia przypomnień/wezwań; 13: + eventId Latarni KSeF;
     /// 12: samofakturowanie — pole isSelfInvoicing i wzorzec numeracji
     /// samofaktur; 11 dodała faktury proforma i wzorzec ich numeracji;
     /// 10 — ustawienia kalendarza i prognozy podatkowej). Starsze pliki są
     /// nadal poprawnie importowane.
-    public static let currentVersion = 14
+    public static let currentVersion = 15
 
     /// Klucze ustawień obejmowane kopią zapasową.
     /// Tokenu KSeF celowo tu nie ma — sekret żyje w pęku kluczy i nie może
@@ -296,6 +301,8 @@ public enum BackupService {
         AppSettingsKeys.incomeTaxSettlementCycle,
         AppSettingsKeys.vatSettlementCycle,
         AppSettingsKeys.isActiveVATPayer,
+        AppSettingsKeys.exemptionBasisKind,
+        AppSettingsKeys.exemptionBasisText,
         AppSettingsKeys.pdfBrandingEnabled,
         AppSettingsKeys.pdfBrandingLogo,
         AppSettingsKeys.pdfBrandingPrimaryColor,
@@ -537,6 +544,8 @@ public enum BackupService {
         invoice.collectionDemandAt = backup.collectionDemandAt
         invoice.collectionInterestNoteAt = backup.collectionInterestNoteAt
         invoice.collectionEPUAt = backup.collectionEPUAt
+        invoice.exemptionBasisKindRaw = backup.exemptionBasisKindRaw ?? ""
+        invoice.exemptionBasisText = backup.exemptionBasisText ?? ""
         return invoice
     }
 
@@ -874,7 +883,11 @@ public enum BackupService {
                 ? nil : invoice.collectionReminderCount,
             collectionDemandAt: invoice.collectionDemandAt,
             collectionInterestNoteAt: invoice.collectionInterestNoteAt,
-            collectionEPUAt: invoice.collectionEPUAt
+            collectionEPUAt: invoice.collectionEPUAt,
+            exemptionBasisKindRaw: invoice.exemptionBasisKindRaw.isEmpty
+                ? nil : invoice.exemptionBasisKindRaw,
+            exemptionBasisText: invoice.exemptionBasisText.isEmpty
+                ? nil : invoice.exemptionBasisText
         )
     }
 

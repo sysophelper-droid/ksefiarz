@@ -34,6 +34,7 @@ public struct NewProformaView: View {
     @State private var hasDueDate = true
     @State private var dueDate = Calendar.current.date(byAdding: .day, value: 7, to: .now) ?? .now
     @State private var lines: [InvoiceLineDraft] = [InvoiceLineDraft()]
+    @State private var documentRates: Set<VATRate> = []
     @State private var notes = ""
     @State private var currency = "PLN"
     @State private var exchangeRate = 0.0
@@ -155,6 +156,7 @@ public struct NewProformaView: View {
                             line: $line,
                             products: dictionaryProducts,
                             currencyCode: currency,
+                            documentRates: documentRates,
                             canDelete: lines.count > 1
                         ) {
                             lines.removeAll { $0.id == line.id }
@@ -305,11 +307,12 @@ public struct NewProformaView: View {
                 unit: line.unit,
                 quantity: line.quantity,
                 unitNetPrice: line.unitNetPrice,
-                vatRate: VATRate(rawValue: line.vatRate) ?? .standard,
+                vatRate: VATRate(stored: line.vatRate),
                 cnPkwiu: line.cnPkwiu
             )
         }
         if !storedLines.isEmpty { lines = storedLines }
+        documentRates = Set(storedLines.map(\.vatRate))
     }
 
     /// Wzorzec numeracji proform (pusty → domyślny „PF/…").
@@ -435,12 +438,15 @@ struct ProformaLineEditor: View {
     @Binding var line: InvoiceLineDraft
     var products: [Product] = []
     var currencyCode: String = "PLN"
+    /// Stawki edytowanej proformy spoza zwykłej oferty.
+    var documentRates: Set<VATRate> = []
     let canDelete: Bool
     let onDelete: () -> Void
 
-    /// Stawki VAT dostępne na proformie (bez stawek zryczałtowanego zwrotu RR).
+    /// Stawki do wyboru — jak na fakturze; stawka zapisana wcześniej na
+    /// pozycji pozostaje dostępna.
     private var vatRates: [VATRate] {
-        VATRate.allCases.filter { $0 != .rr && $0 != .rrHistorical }
+        VATRate.choices(documentRates: documentRates, current: line.vatRate)
     }
 
     var body: some View {

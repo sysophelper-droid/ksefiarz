@@ -68,7 +68,7 @@ struct TaxCalendarEngineTests {
         #expect(TaxSettlementCycle.monthly.id == "monthly")
         #expect(KPiRIncomeTaxMethod.scale.displayName.contains("12%"))
         #expect(KPiRIncomeTaxMethod.linear.id == "linear")
-        #expect(BackupService.currentVersion == 14)
+        #expect(BackupService.currentVersion == 15)
         #expect(BackupService.backedUpSettingsKeys.contains(AppSettingsKeys.numberPatternPRO))
         #expect(BackupService.backedUpSettingsKeys.contains(AppSettingsKeys.reminderEmailsEnabled))
         #expect(BackupService.backedUpSettingsKeys.contains(AppSettingsKeys.demandInterestRate))

@@ -14,7 +14,9 @@ prawdziwa kryptografia).
 ```
 Sources/KsefiarzApp/InvoiceApp.swift   # @main, ModelContainer, AppDelegate (ikona, migracja defaults)
 Sources/KsefiarzCore/
-  Models/      Invoice (@Model) + InvoiceLine + PaymentRecord (relacje; wpłaty
+  Models/      VATRate (słownik stawek FA(3) + RR/FA(2); jedyny sposób odczytu
+               zapisanej stawki) i VATExemptionBasis (P_19A/B/C),
+               Invoice (@Model) + InvoiceLine + PaymentRecord (relacje; wpłaty
                przypisywać PO context.insert jak pozycje), InvoiceDraft
                (+ init(from: Invoice)), ManualPurchaseDraft (zakupy spoza
                KSeF: walidacja + makeInvoice/apply; Invoice.isManualPurchase
@@ -51,7 +53,8 @@ Sources/KsefiarzCore/
                stopka na każdej stronie), BatchInvoicePDFBuilder (PDFKit:
                scalenie kompletnych wydruków wielu faktur w kolejności listy),
                TokenStore (token w pęku kluczy), ContractorLookupService (Biała
-               lista VAT, wl-api.mf.gov.pl — publiczne, bez klucza),
+               lista VAT, wykazpodatnikowvat.mf.gov.pl — publiczne, bez
+               klucza; sekcja „Biała lista VAT”),
                VIESLookupService (weryfikacja VAT-UE kontrahentów UE, REST API
                VIES Komisji Europejskiej ec.europa.eu/taxation_customs/vies —
                publiczne, bez klucza; odpowiednik ContractorLookupService dla
@@ -129,6 +132,8 @@ Sources/KsefiarzCore/
                scalanie zakupu przez InvoiceSyncEngine),
                KSeFBatchPackage (czysta paczka ZIP sesji wsadowej: budowa
                archiwum, podział binarny na części ≤100 MB, limity),
+               InvoiceSendEngine (wybór sesji dla pojedynczej faktury
+               i blokada równoległej wysyłki tego samego dokumentu),
                BatchSendEngine (wysyłka wsadowa: kwalifikacja lokalnych
                dokumentów, plan per schema FA(3)/FA_RR(1), oznaczanie
                wysłanych, korelacja wyników po skrócie SHA-256, domykanie
@@ -173,9 +178,13 @@ Sources/KsefiarzCore/
                UE po prefiksie kraju w numerze VAT, towar/usługa z CN/PKWiU,
                kwoty w pełnych złotych per kontrahent; import usług i OSS
                poza VAT-UE),
-               PaymentDemandEngine (odsetki od salda, pozycje dokumentów
-               windykacyjnych — przypomnienie/wezwanie/nota/EPU;
+               PaymentDemandEngine (odsetki od salda osobno za każde
+               półrocze, pozycje dokumentów windykacyjnych —
+               przypomnienie/wezwanie/nota/EPU;
                PDF w Services/PaymentDemandPDFGenerator),
+               StatutoryInterestRates (tabela odsetek ustawowych
+               w transakcjach handlowych z obwieszczeń M.P. — sekcja
+               „Windykacja”),
                DebtCollectionEngine (ścieżka windykacji C3: etapy
                DebtCollectionStage z dat działań na fakturze, sugestia
                następnego kroku eskalacji, dane do pozwu EPU — WPS,
@@ -208,6 +217,10 @@ Sources/KsefiarzCore/
                ryczałtu per stawka, RyczaltCSVExporter 17 kolumn + wiersz
                sumy; enum TaxForm wybiera KPiR albo ryczałt — obie
                wykluczające, AppSettingsKeys.taxForm),
+               JPKEWPGenerator (roczny plik JPK_EWP(4) z wierszy
+               RyczaltEngine; lista problemów blokujących zapis i uwag;
+               słowniki i typy schemy w JPKEWPSchema — sekcja
+               „JPK_EWP(4)"),
                TaxCalendarEngine (najbliższe terminy ZUS/PIT/JPK/VAT z
                przesunięciem przez PolishBusinessCalendar; miesięczny lub
                kwartalny okres VAT i PIT; prognoza VAT oraz PIT dla
@@ -228,7 +241,9 @@ Sources/KsefiarzCore/
                klasyfikacja statusu VAT VATRegistrationStatus, model wyniku
                ContractorVerificationResult z ustaleniami i wagami
                OK/info/ostrzeżenie/krytyczne, budowa werdyktu z 3 źródeł —
-               NIP, Biała lista, uprawnienia KSeF Received),
+               NIP, Biała lista, uprawnienia KSeF Received; osobno
+               WhiteListAccountVerdict: rachunek na liście / spoza listy /
+               nie sprawdzono),
                VIESVerification (czysta logika weryfikacji VAT-UE: status
                VIESRegistrationStatus, wynik VIESVerificationResult reużywa
                wag i wierszy ustaleń karty krajowej, build() z wyniku VIES;
@@ -270,7 +285,8 @@ Sources/KsefiarzCore/
                KPiRView (tabela, edycja lokalnej klasyfikacji i CSV),
                RyczaltView (ewidencja przychodów: tabela ze stawką, podział
                przychodu/ryczałtu per stawka, edycja wpisu i CSV — pokazywana
-               zamiast KPiRView przy formie „ryczałt”),
+               zamiast KPiRView przy formie „ryczałt”; stąd otwierany
+               arkusz JPKEWPExportView z rocznym plikiem JPK_EWP),
                JPKExportView, JPKFAExportView i VATUEExportView (eksport
                ewidencji VAT i JPK_FA na żądanie z menu „Ewidencje” na
                listach faktur),
@@ -319,7 +335,10 @@ Scripts/build-app.sh                   # składanie bundla .app
   oraz dopiski walut (`zł`, `PLN`, `EUR`, `USD`), a cena brutto jest przeliczana
   na netto według VAT. Typ dokumentu jest normalizowany do słownika
   `Invoice.documentTypeRaw` (np. „Faktura zaliczkowa” → `ZAL`); wartość
-  nieznana daje ostrzeżenie i kod `VAT`.
+  nieznana daje ostrzeżenie i kod `VAT`. Stawka pozycji jest sprowadzana do
+  kodów FA(3) (`0` → `0 KR`); wartość spoza słownika zostaje zapisana bez zmian
+  z ostrzeżeniem, a brak stawki oznacza 23% tylko wtedy, gdy nie przeczy temu
+  kwota VAT.
 - Plan jest czystym typem wartościowym. Błędny wiersz tworzy diagnostykę
   z numerem i nie usuwa poprawnych wierszy; brak mapowania pola wymaganego
   blokuje cały import. Powtarzane wiersze faktury są grupowane i tworzą jej
@@ -382,9 +401,60 @@ Scripts/build-app.sh                   # składanie bundla .app
   „szac.”). Ostrzeżenie o braku kursu waluty jak w KPiR. Ukryte i wykluczone
   (`isExcludedFromRyczalt`) pomijane; wykluczone można roboczo pokazać.
 - CSV (`RyczaltCSVExporter`) to pełny 17-kolumnowy eksport roboczy z wierszem
-  sumy przychodów per stawka — nie struktura JPK_EWP. Metadane ryczałtu objęte
+  sumy przychodów per stawka. Plik dla urzędu tworzy osobno `JPKEWPGenerator`
+  (sekcja „JPK_EWP(4)”). Metadane ryczałtu objęte
   `BackupService` od wersji 9. Od wersji 10 kopia obejmuje też ustawienia
   prognozy: metodę PIT dla KPiR oraz cykle rozliczeń PIT/ryczałtu i VAT.
+
+## JPK_EWP(4) — roczny plik ewidencji przychodów
+
+`JPKEWPGenerator` + `JPKEWPSchema` (Logic/), arkusz `JPKEWPExportView`.
+Źródła (sprawdzone 31.12.2026): `Schemat_JPK_EWP(4)_v1-0.xsd` i broszura MF
+z października 2025 ([gov.pl](https://www.gov.pl/web/kas/struktury-jpk-w-podatkach-dochodowych)),
+[pytania i odpowiedzi MF do JPK_PD](https://www.podatki.gov.pl/podatki-firmowe/jednolity-plik-kontrolny/jpk_pd/pytania-i-odpowiedzi-jpk_pd),
+rozporządzenie Dz.U. 2025 poz. 1294.
+
+- **Obowiązek**: art. 15 ust. 12 ustawy o ryczałcie; terminy z art. 66 ust. 1
+  ustawy z 29.10.2021 (Dz.U. 2023 poz. 1059). JPK_V7M: pierwszy plik za 2026 r.
+  do 30.04.2027; pozostali, w tym JPK_V7K i zwolnieni z VAT: za 2027 r. Liczy
+  się stan na dzień założenia ewidencji (pyt. 134). Wykaz środków trwałych jest
+  zwolniony za lata 2026–2028 (Dz.U. 2026 poz. 1697), sama ewidencja nie.
+- **Wiersze** pochodzą wprost z `RyczaltEngine.rows` za cały rok, więc selekcja,
+  kolejność i kwoty są takie jak w widoku i CSV. Suma jest liczona w groszach;
+  test porównuje ją z `RyczaltEngine.summary` i wierszem sumy CSV.
+- **Problemy a uwagi**: gdy `problems` nie jest puste, `xml == nil`, więc
+  niepoprawnego pliku nie da się zapisać. Blokują: dane podatnika, kod urzędu
+  spoza słownika, brak kursu waluty, brak numeru dowodu, przekroczone długości
+  (liczone w punktach kodowych, jak w XSD), wpis spoza okresu, pusta ewidencja.
+  Uwagi (`warnings`) nie blokują, bo dotyczą pól opcjonalnych albo danych
+  faktury z KSeF, której nie da się poprawić.
+- **Podmiot1**: pola osoby fizycznej (`NIP`, `ImiePierwsze`, `Nazwisko`,
+  `DataUrodzenia`) wymagają prefiksu `etd:`; pola spółki, `Email`
+  i `Kasowy_PIT` są w przestrzeni JPK_EWP. Klucze `jpk.ewp.*`, wspólne
+  `jpk.kodUrzedu` i `jpk.email`; poza kopią zapasową, jak pozostałe `jpk.*`.
+- **K_6/K_7** (pyt. 153): K_6 to kraj nadania identyfikatora, także `PL`,
+  a K_7 to numer jak na fakturze, dla VAT UE **razem z prefiksem kraju** —
+  inaczej niż w JPK_V7 i JPK_FA. Grecja: K_6 = `GR`, numer `EL…`. Kraj
+  rozpoznajemy po polskim NIP, prefiksie UE/GB/XI albo słowniku kontrahentów
+  (prefiks UE, potem symbol kraju); inaczej K_6 jest pomijane z uwagą.
+- **Okres**: pliku nie wolno dzielić na dowolne okresy (pyt. 118). DataOd/DataDo
+  inne niż granice roku służą rozpoczęciu lub zakończeniu ewidencji w trakcie
+  roku; XSD na to pozwala, ale MF nie opisuje tego przypadku wprost.
+- **Pusta ewidencja**: `EWPWiersz` jest w XSD opcjonalny, ale `LiczbaWierszy`
+  musi być większa od zera, więc roku bez przychodów nie da się wykazać.
+  Stanowiska MF nie znaleziono.
+- **Stawki**: słownik K_9 to dokładnie dziewięć wartości `RyczaltRate`;
+  stawki 2% (art. 12 ust. 1 pkt 8) schema nie zna.
+- **Ograniczenia**: jedna stawka na fakturę (MF przy kilku stawkach każe
+  powielić wiersz, pyt. 144), brak przychodów z kasy fiskalnej i bez faktur,
+  brak celu 0 („na żądanie”) i telefonu. Parser FA czyta tylko NIP nabywcy,
+  więc przy numerze VAT UE lub innym z KSeF pola K_6/K_7 będą puste.
+- **Walidacja XSD** (poza repo): w jednym katalogu umieść `ewp4.xsd` oraz
+  `StrukturyDanych_v10-0E.xsd`, `ElementarneTypyDanych_v10-0E.xsd`,
+  `KodyKrajow_v10-0E.xsd` i `KodyUrzedowSkarbowych_v8-0E.xsd` (adresy są
+  w `schemaLocation`), zamień `schemaLocation` na same nazwy plików i uruchom
+  `JPK_EWP_XSD=<katalog>/ewp4.xsd swift test --filter JPKEWP`. Test sprawdza
+  xmllintem pliki z generatora oraz zgodność słowników z XSD.
 
 ## Kalendarz i prognoza podatkowa
 
@@ -444,6 +514,12 @@ Scripts/build-app.sh                   # składanie bundla .app
   (domyślnie włączony, w kopii zapasowej) steruje tylko kodem płatności;
   odczyt obsługuje zarówno natywny `Bool`, jak i tekstowe `"0"`/`"1"`
   odtwarzane przez istniejący format kopii.
+- Tytuł QR zachowuje numer własny faktury. Numer KSeF ma 35 znaków,
+  więc w 32-znakowym polu ZBP się nie mieści. Jeżeli metadane zastąpiły
+  brakujący numer własny numerem KSeF, `PaymentQRCode` pomija kod płatności,
+  aby nie tworzyć urwanego identyfikatora. Przy kodzie płatności i niepustym
+  `ksefId` na ostatniej stronie PDF pojawia się pełny numer z instrukcją
+  wpisania go w tytule (PL lub PL/EN), także bez XML do wygenerowania KODU I.
 - **Nazwa odbiorcy (20 znaków)**: pole nazwy standardu jest krótkie, więc
   pełna nazwa firmy bywa ucinana. `AppSettingsKeys.paymentQRRecipientName`
   pozwala podać własny skrót (np. „IT-KRAK”); puste = pełna nazwa sprzedawcy
@@ -479,6 +555,10 @@ Scripts/build-app.sh                   # składanie bundla .app
   dostaje po zapisie jawne ostrzeżenie. Tak samo raportowany jest brak pozycji
   (wtedy pozostaje nagłówek i syntetyczne podsumowanie VAT). Eksport niczego
   nie zmienia w modelach i należy importować najpierw do bufora księgowości.
+- `KOD_VAT` ma w specyfikacji słownik 0, 3, 5, 7, 8, 12, 17, 22, 23, NP, ZW.
+  Wszystkie rodzaje 0% są zapisywane jako `0`, a „np I/II” i „oo” jako `NP`;
+  dla WDT, eksportu, „np II” i „oo” eksport ostrzega, że rejestr trzeba
+  sprawdzić po imporcie.
 - Specyfikacja źródłowa: [WAPRO — struktura XML](https://wapro.pl/dokumentacja-erp/desktop/docs/finanse-i-ksiegowosc/informacje-uzupelniajace/kh-99.010-specyfikacja-pliku-XML/)
   oraz [WAPRO Kaper — import dokumentów](https://wapro.pl/dokumentacja-erp/desktop/docs/ksiega-podatkowa/narzedzia-i-moduly/kp-90.20.005-import-dokumentow/).
   Wersja HTML ma literówkę `DBIORCA`; oficjalny PDF specyfikacji
@@ -519,12 +599,33 @@ Scripts/build-app.sh                   # składanie bundla .app
   `outstandingAmount`, nazwą sprzedawcy i poprawnym 26-cyfrowym NRB (łącznie
   z kontrolą IBAN modulo 97). Opłacone, ukryte, walutowe i błędne dokumenty
   są jawnie pokazane jako pominięte. Kwota przelewu to saldo, nie brutto.
+- `Transfer.paymentReference` zasila podgląd oraz pole 12. W zwykłym
+  przelewie numer KSeF zajmuje cały pierwszy wiersz. Pozostałe trzy
+  mieszczą do 105 znaków numeru własnego, który pomijamy, gdy jest dłuższy.
+  Bez `ksefId` zostaje dotychczasowy tytuł z numerem własnym.
+  Przygotowanie i zapis sprawdzają format 35-znakowy. Błędny format
+  lub 36-znakowy numer z KSeF 1.0 powoduje pominięcie przelewu z podaniem
+  przyczyny. Zob. [struktura numeru KSeF](https://github.com/CIRFMF/ksef-api/blob/main/faktury/numer-ksef.md)
+  i schemat `KsefNumber` w [OpenAPI KSeF](https://api.ksef.mf.gov.pl/docs/v2/openapi.json).
 - MPP używa kodu `53` i pola 12 w kolejności
-  `/VAT/{zł,grosze}/IDC/{NIP}/INV/{numer faktury}`. Wymaga poprawnego NIP;
-  pełna faktura podpowiada pełny VAT, częściowo opłacona — VAT proporcjonalny
-  do salda. Podpowiedź jest edytowalna w UI, a generator pilnuje, by VAT był
-  dodatni, nie przekraczał kwoty przelewu ani limitu 10 cyfr części całkowitej.
-  Znaczniki MPP nie są przecinane separatorem wierszy.
+  `/VAT/{zł,grosze}/IDC/{NIP}/INV/{numer KSeF lub numer własny}`. Wymaga poprawnego NIP.
+  Aplikacja podpowiada pełny VAT dla nieopłaconej faktury, a przy częściowej
+  zapłacie oblicza VAT proporcjonalnie do salda. Użytkownik może zmienić
+  podpowiedź w UI. Generator pilnuje, by VAT był dodatni i nie przekraczał
+  kwoty przelewu ani limitu 10 cyfr części całkowitej.
+  Kwota z `/VAT/` i NIP z `/IDC/` zajmują łącznie najwyżej 33 znaki.
+  Znacznik `/INV/` i jego wartość (do 35 znaków) dokładamy w całości,
+  w razie potrzeby od kolejnego wiersza. Warianty bankowe mogą się różnić.
+  [Instrukcja mBanku dla firm](https://www.mbank.pl/firmy/uslugi-serwis-transakcyjny/import-przelewow/)
+  wymaga separatora dokładnie co 35 znaków, co dla części kwot VAT
+  koliduje z zachowaniem całego numeru w jednym wierszu. Import MPP
+  w takim wariancie wymaga osobnego sprawdzenia w banku.
+- Dla przelewów z **datą realizacji od 1.01.2027** brak numeru KSeF wywołuje
+  nieblokujące ostrzeżenie dla zakupu w PLN z NRB i dziesięciocyfrowym
+  NIP sprzedawcy (także z prefiksem PL). Model nie przechowuje kraju
+  sprzedawcy. Eksport nie sprawdza statusu VAT stron ani wyjątków od
+  obowiązku. Podstawa to [art. 108g i 108a ust. 3 pkt 3 i ust. 3a–3c ustawy o VAT](https://api.sejm.gov.pl/eli/acts/DU/2026/1263/text/T/D20261263L.pdf)
+  i [wyjaśnienia MF o płatnościach](https://ksef.podatki.gov.pl/identyfikator-zbiorczy/).
 - `BankTransferExportView` bierze multiselect z listy zakupów (brak zaznaczenia
   = widoczny filtr), pozwala wybrać własny rachunek PLN ze słownika albo
   wpisać NRB, datę nie wcześniejszą niż bieżąca oraz kodowanie UTF-8,
@@ -532,6 +633,25 @@ Scripts/build-app.sh                   # składanie bundla .app
   przelewów w pliku (mBank; banki korporacyjne mogą mieć inne limity).
   Eksport nie dotyka `Invoice.isPaid` ani historii wpłat — autoryzacja odbywa
   się dopiero po imporcie i weryfikacji w banku.
+
+## Dopasowanie wpłat z MT940
+
+- `MT940Parser` skleja podpola tytułu 20–25 w polu `:86:`. Obsługuje
+  separator `~` oraz `?` i `<` w rozpoznanym nagłówku opisu. Myślnik
+  zaczynający dalszy ciąg numeru KSeF nie zamyka pola.
+- `PaymentMatcher` rozpatruje widoczne dokumenty z otwartym saldem,
+  sprzedaż dla wpływów i zakupy dla wypływów. Pierwszeństwo ma dokładny
+  numer KSeF, także rozbity spacjami lub wierszami. Zanim rozpocznie
+  wyszukiwanie numeru własnego, usuwa z opisu identyfikatory, również
+  nieznane lokalnie. Zapobiega to dopasowaniu np. `1/2027` na granicy
+  NIP i daty w numerze KSeF.
+  Gdy numeru KSeF nie ma wśród kandydatów, dalsze dopasowanie obejmuje
+  wyłącznie dokumenty bez przypisanego numeru KSeF.
+- Identyfikator zbiorczy (`NIP-IZRRRRMM-XXXXXXXXXXXX-XX`, pole
+  `collectiveIdentifierNumber` w OpenAPI) lub kilka różnych numerów
+  KSeF wyklucza przypisanie do jednej faktury nawet przy zgodnym saldzie.
+  Numer KSeF albo własny daje wstępne zaznaczenie, samo unikatowe saldo
+  wymaga ręcznego wyboru. Użytkownik zatwierdza księgowanie.
 
 ## Windykacja i przypomnienia o płatnościach (C3/C4)
 
@@ -552,6 +672,34 @@ Scripts/build-app.sh                   # składanie bundla .app
   `collectionAction` mapuje dokument na stemplowane działanie. Dane EPU
   nie mają PDF (`PaymentDemandPDFGenerator` zwraca nil) — wynik to tekst
   do przepisania do formularza e-sad.gov.pl (zapis TXT / schowek).
+- **Odsetki ustawowe w transakcjach handlowych** (źródła sprawdzone
+  31.12.2026 w API ELI): ustawa z 8.03.2013 (t.j. Dz.U. 2023 poz. 1790) —
+  stopa referencyjna NBP + 10 p.p., a gdy dłużnikiem jest podmiot publiczny
+  będący podmiotem leczniczym + 8 p.p. (art. 4 pkt 3). O stopie w całym
+  półroczu decyduje stopa NBP z 1 stycznia albo 1 lipca (art. 11b), wysokość
+  ogłasza minister w M.P. (art. 11c). `StatutoryInterestRates.table` ma
+  wszystkie obwieszczenia od 1.01.2016; **nowe obwieszczenie = nowy wiersz na
+  końcu tabeli** (ukazuje się w drugiej połowie czerwca i grudnia).
+  - Do 31.12.2019 była jedna stawka, NBP + 8 p.p. Nowe obejmują też
+    transakcje zawarte przed 2020 r., dla odsetek wymagalnych po 1.01.2020
+    (art. 20 ust. 3 ustawy z 19.07.2019, Dz.U. poz. 1649). Wyjątek
+    nieobsługiwany: umowy z zamówień publicznych wszczętych przed 1.01.2020
+    zostają przy starych przepisach (art. 20 ust. 6).
+  - `PaymentDemandEngine.interestPeriods` dzieli opóźnienie (od dnia po
+    terminie do dnia dokumentu włącznie) na półrocza; suma dni zawsze równa
+    się `daysOverdue`. Dni spoza tabeli dostają najbliższą znaną stopę
+    i `basis` inne niż `.announced`, z czego `interestWarnings` robi
+    ostrzeżenie w widoku, a PDF dopisek „ostatnie/najstarsze znane”.
+  - Kwota = saldo × Σ(stopa × dni) / 365, w `Decimal`, zaokrąglona do grosza
+    raz na fakturę. Mianownik 365 także w roku przestępnym to konwencja
+    aplikacji — ustawa go nie określa.
+  - Klucz `demand.interestRate` to wyłącznie WŁASNA stopa użytkownika: brak
+    wartości = automat, wartość (także z dawnej wersji lub kopii) = jedna
+    stopa za cały okres. Nie zapisuj tam wartości domyślnej. Rodzaj dłużnika
+    wybiera się przy dokumencie i nie jest nigdzie zapisywany.
+  - PDF wezwania i noty przy stawkach ustawowych ma tabelę „Wyliczenie
+    odsetek” (faktura, okres, dni, stopa, obwieszczenie) — pod podpisem,
+    a gdy się nie mieści, na dalszych stronach (`pages(for:)`).
 - **EPU (e-sąd) — fakty prawne** (zweryfikowane 14.07.2026): opłata od
   pozwu to czwarta część opłaty z art. 13 uksc, nie mniej niż 30 zł
   (art. 19 ust. 2 pkt 2 uksc). Art. 13 po nowelizacji od 23.09.2025:
@@ -565,6 +713,9 @@ Scripts/build-app.sh                   # składanie bundla .app
   stron i braku wcześniejszego wezwania. EPU nie przyjmuje załączników — dowody
   wyłącznie wskazuje się w pozwie; właściwy jest zawsze Sąd Rejonowy
   Lublin-Zachód w Lublinie (VI Wydział Cywilny).
+  Odsetek żąda się opisowo („ustawowe za opóźnienie w transakcjach
+  handlowych od dnia… do dnia zapłaty”) — bez stopy i kwoty, więc tekst jest
+  poprawny dla obu rodzajów dłużnika i niezależny od tabeli stawek.
 - **Przypomnienia e-mail** (C4): `PaymentReminderEngine.candidates` wybiera
   widoczne, nieopłacone faktury sprzedaży z terminem — okno przed terminem
   (`daysBeforeDue`, obejmuje dzień terminu, jedno uprzedzenie na okno)
@@ -691,7 +842,7 @@ ten audyt:
 - Hosty: `https://api{-test,-demo,}.ksef.mf.gov.pl/api/v2` (enum `KSeFEnvironment`).
 - Auth tokenem: challenge → RSA-OAEP(SHA-256) na `token|timestampMs` kluczem
   publicznym MF (z `/security/public-key-certificates`, usage `KsefTokenEncryption`)
-  → `/auth/ksef-token` → polling `/auth/{ref}` do `status.code == 200` →
+  → `/auth/ksef-token` → polling `GET /auth/rev2/{referenceNumber}` do `status.code == 200` →
   `/auth/token/redeem` → Bearer JWT.
 - Auth certyfikatem (preferowana; fail-back do tokenu): challenge → podpisany
   XAdES-BES `AuthTokenRequest` (ns `http://ksef.mf.gov.pl/auth/token/2.0`,
@@ -699,6 +850,25 @@ ten audyt:
   (Content-Type `application/xml`) → polling → redeem. XAdESSigner emituje
   dokument w postaci kanonicznej (exc-c14n) bajt w bajt — NIE formatować XML.
   Środowisko `test` akceptuje self-signed (2.5.4.97 = `VATPL-{NIP}`).
+- Obie metody odpytują status w rewizji 2 z Bearerem operacji. W OpenAPI
+  2.11.1 `AuthenticationOperationStatusResponseRev2` zachowuje `status`
+  (100 w toku, 200 sukces, ≥400 błąd ze szczegółami), a metodę opisuje
+  `authenticationMethodInfo`. Wdrożenie na TEST w 2.10.0 (16.11.2026),
+  na DEMO i PROD w 2.10.1 (26.11 i 1.12.2026). Wsparcie starej rewizji
+  kończy się 15.06.2027 (potem HTTP 410).
+- Późniejsze daty dostępności na DEMO i PROD (30.12.2026 i 1.01.2027)
+  dotyczą operacji na tokenach. Skrypt testowy po XAdES wywołuje
+  `POST /tokens/rev2` (domyślnie 90 dni) i czeka, aż
+  `GET /tokens/rev2/{referenceNumber}` zwróci `status.code == "Active"`.
+- **Klucze publiczne MF** (API od 2.5.0). Dla danego `usage` wybieramy
+  certyfikat ważny teraz z najpóźniejszym `validFrom`. Kluczem szyfrujemy
+  token lub klucz AES. Do żądania trafia jego `publicKeyId` (różny od
+  `certificateId`) na poziomie głównym w `/auth/ksef-token`, a w obiekcie
+  `encryption` przy otwieraniu sesji online i batch. HTTP 400 z kodem
+  21470 w `exception.exceptionDetailList[].exceptionCode` lub `errors[].code`
+  powoduje ponowne pobranie listy i jedną próbę z innym ważnym kluczem.
+  Brak takiego klucza kończy operację. Ponowienie dotyczy tylko logowania
+  lub otwarcia sesji, przed przekazaniem dokumentów do KSeF.
 - Certyfikaty KSeF: enrollment WYMAGA auth podpisem XAdES (tokenem się nie
   da — błąd 25002); CSR musi zawierać DOKŁADNIE dane z GET
   `/certificates/enrollments/data` (25003). Typy: `Authentication` (typ 1,
@@ -781,11 +951,12 @@ ten audyt:
   terminem i datą zapłaty oraz niezapłacone faktury już po terminie. Progi:
   co najmniej 90% — bardzo dobra, 75% — dobra, 50% — wymaga uwagi, niżej —
   słaba; bez próby widok jawnie pokazuje brak danych.
-- Tryby offline: zwykła sesja interaktywna z `offlineMode: true` w żądaniu
-  wysyłki (WSPÓLNA flaga dla wszystkich trybów — API nie rozróżnia);
-  dosyłany XML musi być BAJT W BAJT tym, z którego policzono skrót
-  do kodów QR (stąd `Invoice.offlineHashBase64` + wysyłka `rawXmlContent`
-  przez `sendInvoiceXML`, nigdy ponowna generacja). Terminy dosłania
+- Tryby offline używają `offlineMode: true` w żądaniu wysyłki interaktywnej
+  lub przy otwarciu osobnej sesji wsadowej dla faktury z załącznikiem.
+  Dosyłany XML musi być BAJT W BAJT tym, z którego policzono skrót
+  do kodów QR. Kolejka sprawdza zapisany `Invoice.offlineHashBase64`, jeśli
+  jest dostępny, i przekazuje bajty `rawXmlContent` bez regeneracji.
+  Terminy dosłania
   (`Invoice.OfflineReason`, tabela w docs CIRFMF tryby-offline.md):
   offline24 (art. 106nda) — następny dzień roboczy po dacie wystawienia;
   niedostępność (art. 106nh) — następny dzień roboczy po jej zakończeniu;
@@ -816,8 +987,15 @@ ten audyt:
   KOD II `/certificate/Nip/{ctx}/{NIP}/{seryjny HEX}/{skrót}/{podpis}` —
   podpisywana ścieżka bez `https://` i bez podpisu; RSA = RSASSA-PSS
   (SHA-256, sól 32 B), EC = ECDSA P1363 (R‖S).
-- Wysyłka: sesja interaktywna z obowiązkowym szyfrowaniem — AES-256-CBC (PKCS7),
-  klucz AES zaszyfrowany RSA-OAEP (usage `SymmetricKeyEncryption`), skróty SHA-256.
+- Obie sesje wysyłki wymagają AES-256-CBC (PKCS7), klucza AES zaszyfrowanego
+  RSA-OAEP (usage `SymmetricKeyEncryption`) i skrótów SHA-256.
+- **Załącznik FA(3)**. Według CIRFMF `faktury/weryfikacja-faktury.md`
+  wymaga zgłoszenia w e-Urzędzie Skarbowym i sesji wsadowej. Wyjątkiem
+  jest korekta techniczna offline z `hashOfCorrectedInvoice`, której
+  aplikacja nie wystawia. Zwykła korekta i samo `offlineMode` nie spełniają
+  tego warunku. `InvoiceSendEngine` kieruje szkic z załącznikiem z formularza
+  i szczegółów do `BatchSendEngine.sendSingle`. Interaktywne `sendInvoice`
+  oraz `sendInvoiceXML` odmawiają takiego dokumentu przed uwierzytelnieniem.
 - **Limity**: 8 żądań/s oraz **16 pobrań dokumentów faktur/min**. `perform()`
   ponawia 429 z wykładniczym backoffem; synchronizacja przekazuje
   `skipDocumentsFor:` (numery KSeF z kompletem danych lokalnie), żeby nie
@@ -910,7 +1088,8 @@ klient referencyjny CIRFMF/ksef-client-csharp) i potwierdzone e2e na
   × 20 min na każdą część.
 - **Korelacja wyników po `invoiceHash`** (zalecenie ksef-docs): sesja NIE
   zwraca referencji per faktura przy wysyłce — dopiero wyniki po przetworzeniu
-  (`invoiceHash` = SHA-256 oryginalnego XML). Aplikacja zapisuje wysłany XML
+  (`invoiceHash` = SHA-256 oryginalnego XML). Po wysłaniu części, jeszcze
+  przed `POST /close`, aplikacja utrwala w SwiftData wysłany XML
   w `rawXmlContent` i stan „w toku" z numerem sesji, ale BEZ
   `ksefInvoiceReference` — po tym stanie `BatchSendEngine.pendingReconciliation`
   rozpoznaje dokumenty wsadowe do domknięcia (wysyłka interaktywna zawsze ma
@@ -921,7 +1100,8 @@ klient referencyjny CIRFMF/ksef-client-csharp) i potwierdzone e2e na
   przetworzona i pełna lista wyników go nie zawiera. Kompletność listy przy
   statusie 200 jest potwierdzana licznikami sesji (`successfulInvoiceCount +
   failedInvoiceCount`, awaryjnie `invoiceCount`). Lista pusta, częściowa,
-  wadliwa lub bez liczników zostawia dokument „w toku" — cofnięcie dokumentu,
+  wadliwa, z obcym skrótem lub bez liczników zostawia niedopasowany
+  dokument „w toku" — cofnięcie dokumentu,
   który KSeF przyjął, groziłoby duplikatem przy ponownej wysyłce. Stronicowanie
   odrzuca powtórzony token i nie zwraca częściowych wyników po wyczerpaniu
   bezpiecznego limitu stron.
@@ -934,9 +1114,11 @@ klient referencyjny CIRFMF/ksef-client-csharp) i potwierdzone e2e na
   (`/sessions/{ref}/invoices/ksef/{nr}/upo`, `/sessions/{ref}/invoices/{refFaktury}`)
   działają dla sesji wsadowej tak samo jak interaktywnej; po korelacji
   dokumenty przechodzą na istniejącą ścieżkę `InvoiceSubmissionStatusEngine`.
-- **Kolejka offline poza paczką** — dosłania offline mają własną ścieżkę
-  (`OfflineQueueEngine`, bajt w bajt); `offlineMode` sesji wsadowej jest
-  flagą całej paczki, więc świadomie nie mieszamy trybów.
+- **Kolejka offline**. `OfflineQueueEngine` rozpoznaje element `Zalacznik`
+  po nazwie lokalnej w źródłowym XML, niezależnie od `attachmentJSON`.
+  `offlineMode` jest flagą całej paczki, dlatego taki dokument idzie
+  samodzielnie, poza zbiorczą wysyłką z listy. Po potwierdzonym błędzie
+  paczki wraca do `offlinePending` z niezmienionym skrótem i XML.
 - Znaczniki czasu KSeF miewają 7 cyfr ułamka sekundy
   (`2025-09-18T12:24:16.0154302+00:00`) — systemowy `ISO8601DateFormatter`
   tego nie parsuje; `KSeFService.parseKSeFTimestamp` przycina ułamek do 3 cyfr.
@@ -953,7 +1135,47 @@ P_18A: 1=MPP/2=brak), RodzajFaktury (VAT/KOR/ZAL/ROZ), [korekta:
 PrzyczynaKorekty?, TypKorekty, DaneFaKorygowanej], FakturaZaliczkowa* (ROZ),
 FaWiersz*, Platnosc. Podmiot1 wymaga Adres; **Podmiot2 wymaga JST i GV**
 (dla zwykłych faktur oba = 2) — to nowość FA(3), wykryta na żywym API.
-Stawki → pola: 23→P_13_1, 8→P_13_2, 5→P_13_3, 0→P_13_6_1, zw→P_13_7.
+
+**Stawki** (`Models/VATRate.swift`). `P_12` przyjmuje wyłącznie słownik
+`TStawkaPodatku` (`VATRate.fa3Code`); sumy:
+
+| Kod P_12 | Pole sumy | Uwagi |
+|---|---|---|
+| 23, 22 | P_13_1/P_14_1 | |
+| 8, 7 | P_13_2/P_14_2 | 7% na zwykłej fakturze tylko w korekcie (poza tym to stawka RR) |
+| 5 | P_13_3/P_14_3 | |
+| 4, 3 | P_13_4/P_14_4 | ryczałt taksówek (art. 114) |
+| 0 KR / 0 WDT / 0 EX | P_13_6_1 / _2 / _3 | |
+| zw | P_13_7 | wymaga podstawy zwolnienia |
+| np I / np II | P_13_8 / P_13_9 | np II = art. 100 ust. 1 pkt 4 |
+| oo | P_13_10 | |
+
+- Zapisany tekst stawki (baza, kopie, szablony, import) czytaj **wyłącznie**
+  przez `VATRate(stored:)`/`VATRate.recognized(_:)`. Dawne „0” oznacza krajowe
+  0% („0 KR”) i jest tłumaczone przy odczycie — istniejących rekordów nie
+  przepisujemy. Nieznany tekst daje `.unrecognized` (mnożnik 0, blokada
+  w walidatorze), nigdy 23%.
+- FA(2) miała jedno „0” i jedno „np”; parser rozpoznaje rodzaj po jedynym
+  wypełnionym polu P_13_6_x / P_13_8–P_13_9, a przy niejednoznaczności
+  zostawia „0 KR” albo „np” (to drugie walidator każe doprecyzować).
+- **P_18 = 1** przy „oo” oraz „np II” (z definicji art. 100 ust. 1 pkt 4
+  podatek płaci usługobiorca). Dla „np I” adnotacja nie wynika ze stawki —
+  aplikacja jej nie ustawia.
+- **Zwolnienie**: pozycja „zw” → `P_19=1` i dokładnie jedno z P_19A (ustawa) /
+  P_19B (dyrektywa) / P_19C (inna), bez niej `P_19N=1`. Podstawę podaje
+  użytkownik (`InvoiceDraft.exemptionBasis`, domyślna z Ustawień); jej brak
+  albo >256 znaków blokuje wystawienie. `Invoice.documentExemptionBasis`
+  czyta ją także z zachowanego XML faktur pobranych przed dodaniem pola.
+- Formularze proponują tylko 23/8/5/0 KR/zw (nabywcy z polskim NIP). Inne kody
+  pojawiają się, gdy edytowany lub korygowany dokument już je ma
+  (`VATRate.choices`).
+- Faktura bez pozycji jest zapisywana w całości jako 23%, więc walidator
+  blokuje ją, gdy kwota VAT na to nie wskazuje.
+- Zgodność sprawdzają `VATRateSchemaTests` (xmllint), włączane ścieżkami do
+  XSD: `KSEF_XSD_FA3`, `KSEF_XSD_V7M`, `KSEF_XSD_V7K`, `KSEF_XSD_V7M2`,
+  `KSEF_XSD_V7K2`, `KSEF_XSD_JPKFA` (importy przestawione na kopie lokalne).
+  Ostatnie przejście wszystkich sześciu: 31.12.2026.
+
 OSS (dział XII rozdz. 6a): pozycja z `ossRate` dostaje P_12_XII (TProcentowy,
 do 6 miejsc) ZAMIAST P_12, a jej sumy idą do sekwencji P_13_5+P_14_5
 (między blokiem taksówek P_13_4 a P_13_6_1); pozycje OSS nie wchodzą do sum
@@ -986,6 +1208,32 @@ unikalności = kraj+numer+flaga): **Grupa1** WDT/część C
 **P_Dd=1 wymagane** — flaga transakcji trójstronnej}; **Grupa2** WNT/część D
 {P_Na, P_Nb, P_Nc, **P_Nd=1**}; **Grupa3** usługi/część E {P_Ua, P_Ub, P_Uc —
 bez flagi}; Grupa4 (call-off stock) NIE generowana (brak modelu danych).
+
+## Biała lista VAT — Wykaz podatników VAT
+
+Klient: `ContractorLookupService`. Fakty z dokumentacji MF 1.6.2 (05.11.2026,
+<https://www.gov.pl/web/kas/api-wykazu-podatnikow-vat>) i z żywych odpowiedzi
+z 31.12.2026:
+
+- Adres: `https://wykazpodatnikowvat.mf.gov.pl`, ścieżki
+  `/api/search/nip/{nip}?date=` i `/api/check/nip/{nip}/bank-account/{nrb}?date=`.
+  Poprzedni host `wl-api.mf.gov.pl` MF obsługiwało do 1.12.2026.
+- Zmiany 1.6.0–1.6.2 nie dotykają używanych pól: doszło `exemptionSmeDate`
+  oraz osobna usługa API WL2 (`/api2/...`), z której nie korzystamy.
+  W podmiocie wymagane jest tylko `name`. `check` odpowiada `TAK`/`NIE`
+  i dotyczy rachunków podmiotu **czynnego**.
+- Błędy: `{"code":"WL-…","message":"…"}` ze statusem 400 (dane wejściowe, ale
+  też trwająca aktualizacja bazy: WL-195, WL-196), 429 (WL-191, limit) albo
+  500 (WL-100, WL-197).
+- Limity dzienne na adres IP: 100 zapytań `search`, 5000 podmiotów `check`. Po
+  wyczerpaniu jednego z nich MF może zablokować do 0:00 obie metody
+  i wyszukiwarkę WWW. Dlatego testy nigdy nie odpytują usługi.
+- **Awaria to nie werdykt.** `notFound` wymaga jawnego `subject: null` albo
+  `requestId` w odpowiedzi, a `verifyAccount` zwraca `false` wyłącznie dla
+  `NIE`. Numer, który nie jest 26-cyfrowym NRB (np. zagraniczny IBAN), daje
+  `invalidAccount` bez zapytania. Limit, brak sieci, HTML zamiast
+  JSON i pusty wynik kończą się osobnymi przypadkami `LookupError`; w widoku
+  faktury to pomarańczowe „Nie sprawdzono rachunku”, a nie czerwone „BRAK”.
 
 ## VIES — weryfikacja VAT-UE kontrahentów UE (D3)
 
@@ -1062,6 +1310,29 @@ flaga `hasDeclaration`). Warianty (2) i (3) zweryfikowane oficjalnymi XSD
 (xmllint, 12.07.2026). Uproszczenia jak w V7M (OSS poza JPK, zwykłe zakupy
 jako pozostałe nabycia, okres po dacie sprzedaży/wystawienia).
 
+**Stawki → pola** (`salesBuckets`, wspólne z prognozą `TaxCalendarEngine`;
+broszura MF, tab. 8 i 16):
+
+| Stawka | Ewidencja | Deklaracja |
+|---|---|---|
+| zw | K_10 | P_10 |
+| np I | K_11 | P_11 |
+| np II | K_11 **i** K_12 | P_11 i P_12 |
+| 0 KR (także dawne „0”) | K_13 | P_13 |
+| 5 | K_15/K_16 | P_15/P_16 |
+| 8, 7 | K_17/K_18 | P_17/P_18 |
+| 23, 22 | K_19/K_20 | P_19/P_20 |
+| 0 WDT | K_21 | P_21 |
+| 0 EX | K_22 | P_22 |
+
+K_12/P_12 to kwota „w tym”, więc `P_37` i `salesNetTotal` jej nie doliczają.
+Przypadki bez pola w broszurze i schemacie **nie są ujmowane w kwotach**, a
+ostrzeżenie podaje netto i VAT do ręcznego ujęcia: krajowe „oo” po stronie
+sprzedawcy (K_31/K_32 dotyczą nabywcy; § 11b rozporządzenia o JPK_VAT odsyła
+do tych samych pól), ryczałt taksówek 4%/3% (skrócona deklaracja, art. 114
+ust. 3), 6,5% na sprzedaży i stawka nierozpoznana. Ogólne „np” z FA(2) trafia
+do K_11 z prośbą o sprawdzenie K_12. K_14 (art. 129) nie jest modelowane.
+
 ### VAT RR po stronie nabywcy (art. 116)
 
 `JPKV7VATRRPolicy` jest osobną specyfikacją podatkową dla dokumentów
@@ -1100,8 +1371,10 @@ Stary słownik XSD nadal technicznie zawiera GB, ale generator pomija Wielką
 Brytanię po Brexicie. Numer VAT bez prefiksu kraju (TNrVatUE, 1–12 znaków).
 Kwalifikacja z faktury: kontrahent UE po prefiksie kraju (buyerNIP sprzedaż /
 sellerNIP zakup; same cyfry = krajowy, GR→EL); towar vs usługa po kodzie
-pozycji (CN=towar, PKWiU z kropkami=usługa), a dla sprzedaży dodatkowo po
-stawce 0%. Brak kodu i sprzedaż z inną stawką są pomijane z ostrzeżeniem;
+pozycji (CN=towar, PKWiU z kropkami=usługa). Dla sprzedaży rozstrzyga kod
+stawki: „0 WDT”=towar, „np II”=usługa; dawny zapis „0” (nie rozróżniał WDT)
+nadal wymaga kodu CN/PKWiU i daje ostrzeżenie o rozbieżności z K_13.
+Brak kodu i sprzedaż z inną stawką są pomijane z ostrzeżeniem;
 kwoty per kontrahent, zaokrąglenie do złotych. **Import usług** (zakup usług
 z UE) i **procedura OSS** świadomie POZA VAT-UE (tylko JPK_V7 / procedura
 unijna). Wygenerowany dokument (WDT+WNT+usługi, EL, XI) zweryfikowany
@@ -1146,14 +1419,16 @@ nabywca UE) zweryfikowany oficjalną XSD (xmllint, 14.07.2026).
   suma P_11) są sumami nominalnymi — przy wielu walutach ostrzeżenie.
 - **Mapowanie stawek** (pyt. 6 i 9): 23/22→P_13_1/P_14_1, 8/7→P_13_2/P_14_2,
   5→P_13_3/P_14_3, 4/3 oraz odwrotne obciążenie (`oo`)→P_13_4/P_14_4,
-  transakcje poza terytorium kraju (`np`)→P_13_5, **eksport towarów
-  i WDT→P_13_6** (stawka 0), zw→P_13_7
-  (+P_19=true; aplikacja nie przechowuje podstawy zwolnienia — P_19A–C
-  puste z ostrzeżeniem), OSS→P_13_5+P_14_5 z **P_12_XII** w wierszu
-  (pyt. 16; pole przyjmuje dowolną stawkę państwa konsumpcji). `oo` i `np`
-  mogą pochodzić z zaimportowanych pozycji; `oo` ustawia także P_18=true.
-  P_12 w wierszu to enum (23|22|8|7|5|4|3|0|zw|oo|np) — stawka spoza
-  słownika (np. historyczna RR 6,5%) pomija pole z ostrzeżeniem.
+  transakcje poza terytorium kraju (`np I`, `np II`, `np`)→P_13_5, **krajowe
+  0%, eksport towarów i WDT→P_13_6**, zw→P_13_7 (+P_19=true i podstawa
+  zwolnienia z faktury w P_19A, P_19B albo P_19C; brak podstawy =
+  ostrzeżenie), OSS→P_13_5+P_14_5 z **P_12_XII** w wierszu
+  (pyt. 16; pole przyjmuje dowolną stawkę państwa konsumpcji). `oo`
+  i `np II` ustawiają także P_18=true.
+  P_12 w wierszu to uboższy enum niż w FA(3) (23|22|8|7|5|4|3|0|zw|oo|np) —
+  kody zawęża `VATRate.jpkFACode`. Stawka spoza słownika (6,5% albo
+  nierozpoznana) pomija P_12 i **nie trafia do żadnej sumy P_13_x**;
+  ostrzeżenie podaje kwoty.
 - **Rodzaje dokumentów**: RodzajFaktury ∈ {VAT, KOREKTA, ZAL}.
   ROZ i UPR → "VAT" (pyt. 12; rozliczająca z `NrFaZaliczkowej` — numery
   KSeF poprzednich zaliczkowych, limit 256 znaków z obcięciem
@@ -1185,11 +1460,13 @@ nabywca UE) zweryfikowany oficjalną XSD (xmllint, 14.07.2026).
   heurystyczny — UI zawsze każe zweryfikować dane przed zapisem, a wynik
   nadpisuje wyłącznie pola rozpoznane (nabywca, status opłacenia, uwagi,
   kategoria i kurs zostają nietknięte — `InvoiceOCRExtraction.applied(to:)`).
-- **Podział warstw**: `InvoiceOCRService` (Services) zamienia plik na linie
-  tekstu; `InvoiceOCRParser` (Logic, czysta funkcja z pełnymi testami)
-  zamienia linie na `InvoiceOCRExtraction`. PDF z warstwą tekstową
-  (≥ 32 znaki na stronę) czytany jest wprost przez `PDFPage.string` — bez
-  strat OCR; strona-skan jest renderowana do bitmapy (300 DPI, limit 4000 px).
+- Formularz korzysta z **`InvoiceOCRService.extract(at:ownNIP:)`**. Serwis
+  przekazuje linie wraz z alternatywnymi odczytami kwot do czystego
+  `InvoiceOCRParser`, który zwraca `InvoiceOCRExtraction`. Samo
+  `recognizeTextLines(at:)` zwraca surowy tekst bez alternatywnych odczytów.
+  PDF z warstwą tekstową (≥ 32 znaki na stronę) czytany jest wprost przez
+  `PDFPage.string`. Strona ze skanem jest renderowana do bitmapy (300 DPI,
+  limit 4000 px).
   Obrazy są przed OCR obracane zgodnie z orientacją EXIF i skalowane do
   maks. 4000 px dłuższego boku, żeby nie dekodować dużych zdjęć do pełnej
   bitmapy. Obraz przechodzi przez `VNRecognizeTextRequest` (`.accurate`, korekcja
@@ -1197,6 +1474,28 @@ nabywca UE) zweryfikowany oficjalną XSD (xmllint, 14.07.2026).
   `supportedRecognitionLanguages()` (pl/en) — żądanie niewspieranego języka
   kończy się błędem `perform`. Obserwacje sortowane w kolejność czytania
   (współrzędne Vision są znormalizowane z początkiem w lewym dolnym rogu).
+- Po błędzie wykonania Vision (`operationFailed`, `internalError`, `timeout`
+  lub zaobserwowany na macOS 27 `e5rt_stream_completion_handler call failed`)
+  serwis ponawia tylko bieżący odczyt bitmapy. Po 150 i 300 ms tworzy nową
+  parę `VNRecognizeTextRequest` i `VNImageRequestHandler`. Trzecia porażka
+  daje polski komunikat `InvoiceOCRError.recognitionFailed`. Błędy pliku,
+  formatu, obrazu i anulowanie kończą odczyt bez ponowień.
+- **Kontrola kwot ze skanu** porównuje wartości w dwóch pierwszych
+  propozycjach `.accurate` (jeśli są dwie) z pierwszym odczytem `.fast`
+  tego samego obszaru bitmapy. Fragmenty z trybu `.fast` są łączone od
+  lewej według położenia ich środków. Spacja tysięcy i wybór separatora
+  dziesiętnego nie zmieniają wartości. Brak potwierdzenia, rozbieżne
+  odczyty albo uszkodzona liczba (np. `123 0,00`, `1230,0O`, `1230,0`)
+  wstrzymują wypełnienie wszystkich trzech kwot. Flaga `amountsNeedReview`
+  włącza ostrzeżenie w sekcji „Kwoty”. Pozostałe pola nadal są rozpoznawane.
+- **Regresja na macOS 27.2.1** wystąpiła po rozciągnięciu obrazu 1200 × 700
+  na A4 595 × 842 pkt już przy tworzeniu PDF (litery ok. 2,43 razy wyższe
+  względem szerokości). Na tej samej bitmapie 2479 × 3508 px przy 300 DPI
+  Vision w rewizji 3 zwrócił `Do zaplaty: 123,00 PLN` w trybie `.accurate`
+  (pewność 1,0, brak 1230 wśród 10 propozycji) i `Do zaplaty'1230,00 PLN`
+  w trybie `.fast` (0,5). Sam próg pewności nie wykrywa zgubionego zera.
+  Dalsze propozycje też bywają mylące. Dla poprawnego PNG trzecia miała
+  120,00 przy pewności 1,0, mimo że pierwsze dwie wskazały 1230,00.
 - **Heurystyki parsera** (wszystkie odporne na zgubione diakrytyki —
   `normalized` foldinguje, `ł` zamieniane jawnie, bo nie jest znakiem
   składanym): numer po „Faktura … nr"/etykietach (ucinany przed „z dnia"
@@ -1206,16 +1505,21 @@ nabywca UE) zweryfikowany oficjalną XSD (xmllint, 14.07.2026).
   z pominięciem NIP własnej firmy i wyborem najbliższego od etykiety
   „Sprzedawca"; zagraniczny VAT ID tylko z prefiksem z
   `VIESVerification.viesCountryCodes` i tylko w linii z „VAT"/„NIP";
-  kwoty najpierw z wiersza podsumowania (netto+VAT=brutto uwiarygodnia
-  komplet; brutto = ostatnia kwota wiersza, a para bezpośrednio przed nią
-  ma pierwszeństwo — klasyczny układ „netto VAT brutto"), potem z etykiet;
-  rachunek NRB przez `ElixirPaymentExporter.isValidNRB` (numer w kontekście
-  „nabywcy" tylko jako ostateczność). `resolvedAmounts()` wyprowadza
+  kwoty z trzech końcowych kolumn wiersza podsumowania „netto VAT brutto”
+  albo z etykiet. Po samodzielnym „Razem”, „Suma” lub „Ogółem” parser
+  rozpoznaje też trzy komórki w kolejnych liniach. Kwota w linii etykiety
+  ma pierwszeństwo przed liczbą pod etykietą. Parser zagląda pod samodzielną
+  etykietę tylko wtedy, gdy kolejna linia wygląda jak komórka kwoty.
+  Pomija wiersze pozycji z opisem lub stawką procentową.
+  W każdym układzie suma musi zgadzać się co do grosza.
+  Rozbieżność blokuje uzupełnianie kwot, także z innych wierszy.
+  Rachunek NRB sprawdza `ElixirPaymentExporter.isValidNRB` (numer w kontekście
+  „nabywcy” tylko jako ostateczność). `resolvedAmounts()` wyprowadza
   brakującą kwotę z równania netto+VAT=brutto (samo brutto → netto=brutto,
-  VAT=0 — przypadek paragonu); **para netto+VAT ma pierwszeństwo przed
-  brutto**, a jawna etykieta „Suma/Wartość brutto” wygrywa z „Do zapłaty”,
-  bo to ostatnie bywa saldem po częściowej wpłacie (ujemna różnica nigdy
-  nie jest ufana). Nazwa z łączonej linii „Sprzedawca: …, NIP: …” jest
+  VAT=0 — przypadek paragonu). Jawna etykieta „Suma/Wartość brutto”
+  wygrywa z „Do zapłaty”, bo to ostatnie bywa saldem po częściowej wpłacie.
+  Zerowe saldo nie zastępuje brutto opłaconej faktury.
+  Nazwa z łączonej linii „Sprzedawca: …, NIP: …” jest
   odcinana przed identyfikatorem; kody walut, VAT ID i prefiks IBAN są
   niewrażliwe na wielkość liter. Pułapki pokryte testami: „Do zapłaty:
   0,00", numer faktury `1/07/2026` (nie jest datą — daty odrzucane tylko
@@ -1225,10 +1529,11 @@ nabywca UE) zweryfikowany oficjalną XSD (xmllint, 14.07.2026).
   firmowego (nad etykietą „Sprzedawca") lepszy niż NIP nabywcy. Samo
   brutto zgodne z brutto edytowanego szkicu nie zeruje istniejącego
   podziału netto/VAT.
-- Testy e2e prawdziwego Vision (syntetyczny „skan" rysowany Core Text →
-  PNG oraz PDF-obraz bez warstwy tekstowej) są w `InvoiceOCRServiceTests`
-  i przechodzą lokalnie w ~1 s; treść syntetyczna bez polskich znaków,
-  bo zestaw języków Vision zależy od wersji systemu.
+- Testy Vision w `InvoiceOCRServiceTests` działają szeregowo. Obejmują PNG,
+  skany PDF A4 z kwotami ze spacją i bez niej, przekrzywieniem do 1,5°
+  i rozdzielczością od 100 DPI oraz osobny test rozciągniętego obrazu.
+  Syntetyczny tekst Core Text nie zawiera polskich znaków, bo zestaw
+  języków Vision zależy od wersji systemu.
 
 ## Faktura proforma (E2)
 
@@ -1274,6 +1579,32 @@ nabywca UE) zweryfikowany oficjalną XSD (xmllint, 14.07.2026).
   obejmuje proformy (`BackupProforma`/`BackupProformaLine`, import z pominięciem
   duplikatów po id/numerze).
 
+## Bezpieczeństwo dokumentów i transportu
+
+- `SafeXML` sprawdza prolog przed utworzeniem drzewa faktury lub parsera
+  części XLSX. Odrzuca `DOCTYPE` z jawnym błędem, także przy synchronizacji
+  i przed wysyłką. `XMLDocument` używa `.nodeLoadExternalEntitiesNever`,
+  a `XMLParser` ma wyłączone rozwiązywanie encji i politykę `.never`.
+  Schematy FA(2), FA(3), FA_RR(1) i UPO 4.3 oraz sprawdzone przykłady MF
+  nie wymagają DTD. Oryginalny XML pozostaje źródłem bajtów dla skrótu i QR.
+- `FA2XMLGenerator.escape` koduje tekst nowych FA, FA_RR, JPK i VAT-UE,
+  w tym znaki `<` i `>` instrukcji przetwarzania. Na spacje zamienia znaki
+  niedozwolone w XML 1.0, zakresy z [reguł MF](https://github.com/CIRFMF/ksef-api/blob/main/faktury/weryfikacja-faktury.md)
+  i dodatkowo U+0085 (NEL), którego ta lista nie obejmuje. Zachowuje TAB, LF i CR.
+- `AppHTTP.session` obsługuje KSeF, Białą listę, NBP, VIES i Latarnię
+  bez cache, ciasteczek i magazynu poświadczeń. Bramka anonimowa zachowuje
+  ciasteczka w osobnej sesji efemerycznej. Przy starcie bundla
+  `pl.itkrak.ksefiarz` jednorazowo czyścimy `URLCache.shared`. Pusty plik
+  `.http-cache-cleared-v1` w katalogu cache aplikacji oznacza wykonaną migrację.
+- `CSVText` zabezpiecza pola tekstowe eksportów faktur, KPiR i ryczałtu
+  apostrofem i cytowaniem według [OWASP](https://owasp.org/www-community/attacks/CSV_Injection).
+  Czytnik cofa tę operację tylko dla cytowanych pól CSV z nagłówkiem własnego
+  eksportu. Ponowne zapisanie pliku w Excelu może usunąć zabezpieczenie.
+- `EmailAttachmentFiles` tworzy katalog wiadomości z prawami `0700`.
+  Błąd przekazania do Mail powoduje natychmiastowe sprzątanie. Przy starcie
+  aplikacja usuwa z katalogu tymczasowego wyłącznie katalogi `KsefiarzEmail-<UUID>`
+  modyfikowane ponad 7 dni temu, bez podążania za dowiązaniami.
+
 ## Gdzie przechowywane są dane
 
 - Baza: `~/Library/Application Support/Ksefiarz/Ksefiarz.store` (SQLite/SwiftData).
@@ -1288,6 +1619,8 @@ nabywca UE) zweryfikowany oficjalną XSD (xmllint, 14.07.2026).
   (+ sufiks środowiska) — JSON z certyfikatem DER i kluczem prywatnym
   (`KSeFCertificateStore.account(type:environmentRaw:)`).
 - Kopia zapasowa/eksporty: pliki wybierane przez użytkownika (bez tokenu).
+  Bieżący format to wersja 15 (podstawa zwolnienia z VAT na fakturze
+  i w ustawieniach); starsze wersje są nadal odczytywane.
 
 Podgląd bazy (tylko odczyt):
 `sqlite3 -readonly ~/Library/Application\ Support/Ksefiarz/Ksefiarz.store`.

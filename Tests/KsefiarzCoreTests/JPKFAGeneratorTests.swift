@@ -545,8 +545,9 @@ struct JPKFAGeneratorTests {
         let result = JPKFAGenerator.generate(invoices: [sale], options: makeOptions())
         #expect(!result.xml.contains("<P_12>6.5</P_12>"))
         #expect(result.warnings.contains { $0.contains("spoza słownika P_12") })
-        // Kwoty trafiają do koszyka stawki obniżonej pierwszej.
-        #expect(result.xml.contains("<P_13_2>100.00</P_13_2>"))
+        // Kwoty nie udają żadnej z polskich stawek — ostrzeżenie je podaje.
+        #expect(!result.xml.contains("<P_13_"))
+        #expect(result.xml.contains("<P_11>100.00</P_11>"))
         #expect(result.warnings.contains { $0.contains("stawka VAT RR") })
     }
 

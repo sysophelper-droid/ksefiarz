@@ -46,6 +46,9 @@ public struct InvoiceDraft: Equatable, Sendable {
     public var marginProcedure: String = ""
     /// Załącznik do faktury (element Zalacznik FA(3)) — bloki danych.
     public var attachments: [FA3AttachmentBlock] = []
+    /// Podstawa zwolnienia z VAT (P_19A/P_19B/P_19C) — wymagana, gdy na
+    /// fakturze jest pozycja „zw”; bez takiej pozycji nie trafia do dokumentu.
+    public var exemptionBasis: VATExemptionBasis?
 
     /// Rodzaj dokumentu po uwzględnieniu korekty — korekta zaliczkowej
     /// to KOR_ZAL, rozliczeniowej KOR_ROZ.
@@ -90,6 +93,7 @@ public struct InvoiceDraft: Equatable, Sendable {
         advanceInvoiceRefs: [String] = [],
         marginProcedure: String = "",
         attachments: [FA3AttachmentBlock] = [],
+        exemptionBasis: VATExemptionBasis? = nil,
         correction: InvoiceCorrectionInfo? = nil
     ) {
         self.invoiceNumber = invoiceNumber
@@ -129,7 +133,26 @@ public struct InvoiceDraft: Equatable, Sendable {
         self.advanceInvoiceRefs = advanceInvoiceRefs
         self.marginProcedure = marginProcedure
         self.attachments = attachments
+        self.exemptionBasis = exemptionBasis
         self.correction = correction
+    }
+}
+
+public extension InvoiceDraft {
+    /// Czy dokument zawiera sprzedaż zwolnioną od podatku. FA_RR(1) nie zna
+    /// zwolnień, a pozycja OSS nie używa polskiej stawki.
+    var hasExemptLines: Bool {
+        !isRR && lines.contains { $0.ossRate == nil && $0.vatRate == .exempt }
+    }
+
+    /// Czy podatek od którejś pozycji rozlicza nabywca (P_18 = 1).
+    var hasReverseChargeLines: Bool {
+        !isRR && lines.contains { $0.ossRate == nil && $0.vatRate.requiresReverseChargeNote }
+    }
+
+    /// Podstawa zwolnienia, która faktycznie trafia na dokument.
+    var effectiveExemptionBasis: VATExemptionBasis? {
+        hasExemptLines ? exemptionBasis?.normalized : nil
     }
 }
 
@@ -152,7 +175,7 @@ public extension InvoiceDraft {
                 unit: line.unit,
                 quantity: line.quantity,
                 unitNetPrice: line.unitNetPrice,
-                vatRate: VATRate(rawValue: line.vatRate) ?? .standard,
+                vatRate: VATRate(stored: line.vatRate),
                 cnPkwiu: line.cnPkwiu,
                 gtu: line.gtu,
                 procedure: line.procedure,
@@ -187,6 +210,7 @@ public extension InvoiceDraft {
             advanceInvoiceRefs: invoice.advanceInvoiceRefs,
             marginProcedure: invoice.marginProcedureRaw,
             attachments: .decoded(from: invoice.attachmentJSON),
+            exemptionBasis: invoice.documentExemptionBasis,
             correction: correction
         )
     }
@@ -245,6 +269,8 @@ public struct InvoicePreset: Codable, Equatable, Sendable {
     public var marginProcedure: String
     /// Załącznik FA(3) — opcjonalny (szablony sprzed wprowadzenia pola).
     public var attachments: [FA3AttachmentBlock]?
+    /// Podstawa zwolnienia — opcjonalna (szablony sprzed wprowadzenia pola).
+    public var exemptionBasis: VATExemptionBasis?
 
     public init(draft: InvoiceDraft) {
         sellerName = draft.sellerName
@@ -271,6 +297,7 @@ public struct InvoicePreset: Codable, Equatable, Sendable {
         advanceInvoiceRefs = draft.advanceInvoiceRefs
         marginProcedure = draft.marginProcedure
         attachments = draft.attachments.isEmpty ? nil : draft.attachments
+        exemptionBasis = draft.effectiveExemptionBasis
     }
 
     public func draft(
@@ -290,7 +317,7 @@ public struct InvoicePreset: Codable, Equatable, Sendable {
             lines: lines.map {
                 InvoiceLineDraft(name: $0.name, unit: $0.unit, quantity: $0.quantity,
                     unitNetPrice: $0.unitNetPrice,
-                    vatRate: VATRate(rawValue: $0.vatRate) ?? .standard,
+                    vatRate: VATRate(stored: $0.vatRate),
                     cnPkwiu: $0.cnPkwiu, gtu: $0.gtu, procedure: $0.procedure,
                     ossRate: $0.ossRate, rrQuality: $0.rrQuality ?? "")
             },
@@ -306,7 +333,8 @@ public struct InvoicePreset: Codable, Equatable, Sendable {
             saleDate: hasSaleDate ? issueDate : nil,
             advanceInvoiceRefs: advanceInvoiceRefs,
             marginProcedure: marginProcedure,
-            attachments: attachments ?? []
+            attachments: attachments ?? [],
+            exemptionBasis: exemptionBasis
         )
     }
 }

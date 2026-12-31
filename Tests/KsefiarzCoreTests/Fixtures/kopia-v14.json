@@ -1,0 +1,186 @@
+{
+  "bankAccounts" : [
+
+  ],
+  "contractors" : [
+
+  ],
+  "exportedAt" : "2026-11-14T23:00:00Z",
+  "invoiceTemplates" : [
+    {
+      "createdAt" : "2026-12-31T14:00:35Z",
+      "id" : "14D6C54D-14A3-4C53-A650-E45314A8A8D7",
+      "name" : "Szablon 0%",
+      "presetData" : "eyJhZHZhbmNlSW52b2ljZVJlZnMiOltdLCJzZWxsZXJOSVAiOiI1MjYwMjUwMjc0IiwibWFyZ2luUHJvY2VkdXJlIjoiIiwiYnV5ZXJBZGRyZXNzIjoiIiwiaW52b2ljZVR5cGUiOiJWQVQiLCJleGNoYW5nZVJhdGUiOjAsImhhc1NhbGVEYXRlIjpmYWxzZSwibm90ZXMiOiIiLCJidXllck5JUCI6IjExMTExMTExMTEiLCJzcGxpdFBheW1lbnQiOmZhbHNlLCJzZWxsZXJBZGRyZXNzIjoidWwuIFRlc3Rvd2EgMSIsImxpbmVzIjpbeyJ2YXRSYXRlIjoiMCIsInJyUXVhbGl0eSI6IiIsInVuaXQiOiJzenQuIiwicHJvY2VkdXJlIjoiIiwiY25Qa3dpdSI6IiIsIm5hbWUiOiJTemFibG9uIDAlIiwidW5pdE5ldFByaWNlIjoxMDAsImd0dSI6IiIsInF1YW50aXR5IjoxfV0sInBheW1lbnRCYW5rQWNjb3VudCI6IiIsInNlbGxlck5hbWUiOiJGaXJtYSBUZXN0b3dhIiwiY3VycmVuY3kiOiJQTE4iLCJidXllck5hbWUiOiJOYWJ5d2NhIn0=",
+      "updatedAt" : "2026-12-31T14:00:35Z"
+    }
+  ],
+  "invoices" : [
+    {
+      "buyerAddress" : "",
+      "buyerNIP" : "1111111111",
+      "buyerName" : "Nabywca Testowy",
+      "currency" : "PLN",
+      "documentTypeRaw" : "VAT",
+      "exchangeRate" : 0,
+      "grossAmount" : 473,
+      "id" : "00000000-0000-0000-0000-000000000001",
+      "invoiceNumber" : "FV\/STARA\/1",
+      "isArchivedOrHidden" : false,
+      "isPaid" : false,
+      "issueDate" : "2026-11-14T23:00:00Z",
+      "kindRaw" : "sprzedaz",
+      "lines" : [
+        {
+          "index" : 1,
+          "name" : "Dostawa ze stawką 0%",
+          "netAmount" : 100,
+          "quantity" : 1,
+          "unit" : "szt.",
+          "unitNetPrice" : 100,
+          "vatAmount" : 0,
+          "vatRate" : "0"
+        },
+        {
+          "index" : 2,
+          "name" : "Usługa",
+          "netAmount" : 100,
+          "quantity" : 1,
+          "unit" : "szt.",
+          "unitNetPrice" : 100,
+          "vatAmount" : 23,
+          "vatRate" : "23"
+        },
+        {
+          "index" : 3,
+          "name" : "Usługa zwolniona",
+          "netAmount" : 250,
+          "quantity" : 1,
+          "unit" : "szt.",
+          "unitNetPrice" : 250,
+          "vatAmount" : 0,
+          "vatRate" : "zw"
+        }
+      ],
+      "netAmount" : 450,
+      "sellerAddress" : "ul. Testowa 1, 00-001 Warszawa",
+      "sellerNIP" : "5260250274",
+      "sellerName" : "Firma Testowa",
+      "splitPayment" : false,
+      "vatAmount" : 23
+    },
+    {
+      "buyerAddress" : "ul. Testowa 1",
+      "buyerNIP" : "5260250274",
+      "buyerName" : "Firma Testowa",
+      "currency" : "PLN",
+      "documentTypeRaw" : "VAT_RR",
+      "exchangeRate" : 0,
+      "grossAmount" : 213.5,
+      "id" : "00000000-0000-0000-0000-000000000002",
+      "invoiceNumber" : "RR\/STARA\/1",
+      "isArchivedOrHidden" : false,
+      "isPaid" : false,
+      "issueDate" : "2026-11-14T23:00:00Z",
+      "kindRaw" : "zakup",
+      "lines" : [
+        {
+          "index" : 1,
+          "name" : "Mleko",
+          "netAmount" : 100,
+          "quantity" : 1,
+          "unit" : "szt.",
+          "unitNetPrice" : 100,
+          "vatAmount" : 7,
+          "vatRate" : "7"
+        },
+        {
+          "index" : 2,
+          "name" : "Mleko dawne",
+          "netAmount" : 100,
+          "quantity" : 1,
+          "unit" : "szt.",
+          "unitNetPrice" : 100,
+          "vatAmount" : 6.5,
+          "vatRate" : "6.5"
+        }
+      ],
+      "netAmount" : 200,
+      "sellerAddress" : "Wieś 1",
+      "sellerNIP" : "1111111111",
+      "sellerName" : "Rolnik",
+      "splitPayment" : false,
+      "vatAmount" : 13.5
+    }
+  ],
+  "products" : [
+    {
+      "basePriceNet" : 10,
+      "basePriceVatRateRaw" : "0",
+      "brand" : "",
+      "category" : "",
+      "cnPkwiu" : "",
+      "ean" : "",
+      "gtu" : "",
+      "id" : "2E4F81B7-F9EA-4CCB-B90C-05033D803573",
+      "isAttachment15" : false,
+      "name" : "Produkt 0%",
+      "purchasePriceNet" : 0,
+      "purchasePriceVatRateRaw" : "0",
+      "sku" : "",
+      "typeRaw" : "towar",
+      "unit" : "szt."
+    }
+  ],
+  "proformas" : [
+    {
+      "buyerAddress" : "",
+      "buyerNIP" : "",
+      "buyerName" : "Nabywca",
+      "convertedInvoiceNumber" : "",
+      "createdAt" : "2026-12-31T14:00:35Z",
+      "currency" : "PLN",
+      "exchangeRate" : 0,
+      "grossAmount" : 100,
+      "id" : "3DE1793C-24C5-4426-A3AA-7C8ADCE2AAA7",
+      "isPaid" : false,
+      "issueDate" : "2026-11-14T23:00:00Z",
+      "lines" : [
+        {
+          "index" : 1,
+          "name" : "Pozycja 0%",
+          "netAmount" : 100,
+          "quantity" : 1,
+          "unit" : "szt.",
+          "unitNetPrice" : 100,
+          "vatAmount" : 0,
+          "vatRate" : "0"
+        }
+      ],
+      "netAmount" : 100,
+      "notes" : "",
+      "proformaNumber" : "PF\/STARA\/1",
+      "sellerAddress" : "",
+      "sellerNIP" : "5260250274",
+      "sellerName" : "Firma Testowa",
+      "vatAmount" : 0
+    }
+  ],
+  "recurringInvoices" : [
+    {
+      "createdAt" : "2026-12-31T14:00:35Z",
+      "dueDays" : 14,
+      "id" : "9EE0269A-84D8-4721-BD0D-0E77CDA751C4",
+      "isActive" : true,
+      "name" : "Cykl 0%",
+      "nextIssueDate" : "2026-11-14T23:00:00Z",
+      "presetData" : "eyJhZHZhbmNlSW52b2ljZVJlZnMiOltdLCJzZWxsZXJOSVAiOiI1MjYwMjUwMjc0IiwibWFyZ2luUHJvY2VkdXJlIjoiIiwiYnV5ZXJBZGRyZXNzIjoiIiwiaW52b2ljZVR5cGUiOiJWQVQiLCJleGNoYW5nZVJhdGUiOjAsImhhc1NhbGVEYXRlIjpmYWxzZSwibm90ZXMiOiIiLCJidXllck5JUCI6IjExMTExMTExMTEiLCJzcGxpdFBheW1lbnQiOmZhbHNlLCJzZWxsZXJBZGRyZXNzIjoidWwuIFRlc3Rvd2EgMSIsImxpbmVzIjpbeyJ2YXRSYXRlIjoiMCIsInJyUXVhbGl0eSI6IiIsInVuaXQiOiJzenQuIiwicHJvY2VkdXJlIjoiIiwiY25Qa3dpdSI6IiIsIm5hbWUiOiJTemFibG9uIDAlIiwidW5pdE5ldFByaWNlIjoxMDAsImd0dSI6IiIsInF1YW50aXR5IjoxfV0sInBheW1lbnRCYW5rQWNjb3VudCI6IiIsInNlbGxlck5hbWUiOiJGaXJtYSBUZXN0b3dhIiwiY3VycmVuY3kiOiJQTE4iLCJidXllck5hbWUiOiJOYWJ5d2NhIn0=",
+      "recurrenceInterval" : 1,
+      "recurrenceUnitRaw" : "month"
+    }
+  ],
+  "settings" : {
+
+  },
+  "version" : 14
+}

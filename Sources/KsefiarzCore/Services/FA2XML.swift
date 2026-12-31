@@ -10,7 +10,7 @@ public struct FA2InvoiceLine: Equatable, Sendable {
     public var quantity: Double
     public var unitNetPrice: Double
     public var netAmount: Double
-    /// Stawka VAT: "23", "8", "5", "0", "zw"…
+    /// Stawka VAT — kod ze słownika FA(3), np. "23", "0 KR", "zw", "np I".
     public var vatRate: String
     /// Kwota VAT wyliczona ze stawki (nie występuje wprost w XML).
     public var vatAmount: Double
@@ -127,6 +127,8 @@ public struct FA2InvoiceData: Equatable, Sendable {
     public var saleDate: Date?
     /// Załącznik do faktury (element Zalacznik FA(3)) — bloki danych.
     public var attachments: [FA3AttachmentBlock]
+    /// Podstawa zwolnienia z VAT (Adnotacje/Zwolnienie: P_19A, P_19B, P_19C).
+    public var exemptionBasis: VATExemptionBasis?
     /// Oryginalna treść dokumentu XML.
     public var rawXML: String
 
@@ -157,6 +159,7 @@ public struct FA2InvoiceData: Equatable, Sendable {
         isSelfInvoicing: Bool = false,
         saleDate: Date? = nil,
         attachments: [FA3AttachmentBlock] = [],
+        exemptionBasis: VATExemptionBasis? = nil,
         rawXML: String = ""
     ) {
         self.ksefId = ksefId
@@ -185,6 +188,7 @@ public struct FA2InvoiceData: Equatable, Sendable {
         self.isSelfInvoicing = isSelfInvoicing
         self.saleDate = saleDate
         self.attachments = attachments
+        self.exemptionBasis = exemptionBasis
         self.rawXML = rawXML
     }
 }
@@ -291,11 +295,10 @@ public enum FA2XMLGenerator {
             <Adnotacje>
               <P_16>2</P_16>
               <P_17>\(draft.isSelfInvoicing ? 1 : 2)</P_17>
-              <P_18>2</P_18>
+              <P_18>\(draft.hasReverseChargeLines ? 1 : 2)</P_18>
               <P_18A>\(draft.splitPayment ? 1 : 2)</P_18A>
               <Zwolnienie>
-                <P_19N>1</P_19N>
-              </Zwolnienie>
+        \(exemptionElements(draft))      </Zwolnienie>
               <NoweSrodkiTransportu>
                 <P_22N>1</P_22N>
               </NoweSrodkiTransportu>
@@ -305,6 +308,21 @@ public enum FA2XMLGenerator {
         \(correctionBlock(draft))\(advanceInvoicesBlock(draft))\(linesBlock(draft))\(paymentBlock(draft))  </Fa>
         \(stopkaBlock(draft))\(attachmentBlock(draft))</Faktura>
         """
+    }
+
+    /// Zwolnienie z podatku (Adnotacje/Zwolnienie): przy pozycji „zw” P_19 = 1
+    /// i dokładnie jedna podstawa (P_19A/P_19B/P_19C), w przeciwnym razie
+    /// P_19N = 1. Bez podstawy dokument celowo nie przejdzie XSD — lepsze to
+    /// niż fałszywe oświadczenie o braku sprzedaży zwolnionej; taki szkic
+    /// zatrzymuje wcześniej `InvoiceValidator`.
+    private static func exemptionElements(_ draft: InvoiceDraft) -> String {
+        guard draft.hasExemptLines else { return "        <P_19N>1</P_19N>\n" }
+        var xml = "        <P_19>1</P_19>\n"
+        if let basis = draft.effectiveExemptionBasis {
+            let element = basis.kind.elementName
+            xml += "        <\(element)>\(escape(basis.text))</\(element)>\n"
+        }
+        return xml
     }
 
     /// Procedury marży (Adnotacje/PMarzy): wybór jednego znacznika
@@ -509,8 +527,8 @@ public enum FA2XMLGenerator {
 
         // Pozycje OSS (P_12_XII) mają własne sumy P_13_5/P_14_5 —
         // nie wchodzą do sum polskich stawek.
-        func sums(for rate: VATRate) -> (net: Double, vat: Double)? {
-            let matching = draft.lines.filter { $0.ossRate == nil && $0.vatRate == rate }
+        func sums(for rates: VATRate...) -> (net: Double, vat: Double)? {
+            let matching = draft.lines.filter { $0.ossRate == nil && rates.contains($0.vatRate) }
             guard !matching.isEmpty else { return nil }
             let net = matching.reduce(0) { $0 + $1.netAmount }
             let vat = matching.reduce(0) { $0 + $1.vatAmount }
@@ -518,12 +536,12 @@ public enum FA2XMLGenerator {
         }
 
         var xml = ""
-        if let s = sums(for: .standard) {
+        if let s = sums(for: .standard, .standardHistorical) {
             xml += "    <P_13_1>\(FA2Format.amount(s.net))</P_13_1>\n"
             xml += "    <P_14_1>\(FA2Format.amount(s.vat))</P_14_1>\n"
             xml += vatInPLN(s.vat, field: "P_14_1W")
         }
-        if let s = sums(for: .reducedFirst) {
+        if let s = sums(for: .reducedFirst, .rr) {
             xml += "    <P_13_2>\(FA2Format.amount(s.net))</P_13_2>\n"
             xml += "    <P_14_2>\(FA2Format.amount(s.vat))</P_14_2>\n"
             xml += vatInPLN(s.vat, field: "P_14_2W")
@@ -532,6 +550,11 @@ public enum FA2XMLGenerator {
             xml += "    <P_13_3>\(FA2Format.amount(s.net))</P_13_3>\n"
             xml += "    <P_14_3>\(FA2Format.amount(s.vat))</P_14_3>\n"
             xml += vatInPLN(s.vat, field: "P_14_3W")
+        }
+        if let s = sums(for: .taxiFlatRate, .taxiFlatRateStatutory) {
+            xml += "    <P_13_4>\(FA2Format.amount(s.net))</P_13_4>\n"
+            xml += "    <P_14_4>\(FA2Format.amount(s.vat))</P_14_4>\n"
+            xml += vatInPLN(s.vat, field: "P_14_4W")
         }
         // Procedura OSS (dział XII rozdz. 6a): suma netto i podatek od
         // wartości dodanej — sekwencja przed P_13_6_1 zgodnie z XSD.
@@ -542,11 +565,20 @@ public enum FA2XMLGenerator {
             xml += "    <P_13_5>\(FA2Format.amount(net))</P_13_5>\n"
             xml += "    <P_14_5>\(FA2Format.amount(vat))</P_14_5>\n"
         }
-        if let s = sums(for: .zero) {
-            xml += "    <P_13_6_1>\(FA2Format.amount(s.net))</P_13_6_1>\n"
-        }
-        if let s = sums(for: .exempt) {
-            xml += "    <P_13_7>\(FA2Format.amount(s.net))</P_13_7>\n"
+        // Sprzedaż bez kwoty podatku — same sumy netto, w kolejności XSD.
+        let untaxedFields: [(rate: VATRate, field: String)] = [
+            (.zero, "P_13_6_1"),
+            (.zeroIntraCommunity, "P_13_6_2"),
+            (.zeroExport, "P_13_6_3"),
+            (.exempt, "P_13_7"),
+            (.outsideCountry, "P_13_8"),
+            (.outsideCountryEUService, "P_13_9"),
+            (.reverseCharge, "P_13_10"),
+        ]
+        for (rate, field) in untaxedFields {
+            if let s = sums(for: rate) {
+                xml += "    <\(field)>\(FA2Format.amount(s.net))</\(field)>\n"
+            }
         }
         return xml
     }
@@ -559,10 +591,15 @@ public enum FA2XMLGenerator {
         var xml = ""
         for (offset, line) in draft.lines.enumerated() {
             // Pozycja OSS ma stawkę podatku od wartości dodanej państwa
-            // konsumpcji (P_12_XII) zamiast polskiej stawki (P_12).
-            let rateElement = line.ossRate.map {
-                "<P_12_XII>\(FA2Format.percent($0))</P_12_XII>"
-            } ?? "<P_12>\(line.vatRate.rawValue)</P_12>"
+            // konsumpcji (P_12_XII) zamiast polskiej stawki (P_12). Wartości
+            // spoza słownika TStawkaPodatku nigdy nie trafiają do P_12 —
+            // szkic z taką stawką zatrzymuje `InvoiceValidator`.
+            let rateElement: String
+            if let ossRate = line.ossRate {
+                rateElement = "      <P_12_XII>\(FA2Format.percent(ossRate))</P_12_XII>\n"
+            } else {
+                rateElement = line.vatRate.fa3Code.map { "      <P_12>\($0)</P_12>\n" } ?? ""
+            }
             xml += """
                 <FaWiersz>
                   <NrWierszaFa>\(offset + 1)</NrWierszaFa>
@@ -571,8 +608,7 @@ public enum FA2XMLGenerator {
                   <P_8B>\(FA2Format.quantity(line.quantity))</P_8B>
                   <P_9A>\(FA2Format.amount(line.unitNetPrice))</P_9A>
                   <P_11>\(FA2Format.amount(line.netAmount))</P_11>
-                  \(rateElement)
-            \(gtuElement(line.gtu))\(procedureElement(line.procedure))    </FaWiersz>
+            \(rateElement)\(gtuElement(line.gtu))\(procedureElement(line.procedure))    </FaWiersz>
 
             """
         }
@@ -630,14 +666,30 @@ public enum FA2XMLGenerator {
         return "    <Platnosc>\n\(inner)    </Platnosc>\n"
     }
 
-    /// Ucieczka znaków specjalnych XML.
+    /// Tekst elementów FA, FA_RR, JPK i VAT-UE. XML 1.0 § 2.2 i reguły
+    /// MF wykluczają znaki sterujące i nieznaki Unicode. Dodatkowo zamieniamy
+    /// NEL (U+0085) na spację. Filtr dotyczy tylko nowo generowanych danych.
     static func escape(_ value: String) -> String {
-        value
-            .replacingOccurrences(of: "&", with: "&amp;")
-            .replacingOccurrences(of: "<", with: "&lt;")
-            .replacingOccurrences(of: ">", with: "&gt;")
-            .replacingOccurrences(of: "\"", with: "&quot;")
-            .replacingOccurrences(of: "'", with: "&apos;")
+        var result = ""
+        result.reserveCapacity(value.utf8.count)
+        for scalar in value.unicodeScalars {
+            switch scalar {
+            case "&": result += "&amp;"
+            case "<": result += "&lt;"
+            case ">": result += "&gt;"
+            case "\"": result += "&quot;"
+            case "'": result += "&apos;"
+            case "\t", "\n", "\r": result.unicodeScalars.append(scalar)
+            default:
+                if scalar.value < 0x20 || (0x7F...0x9F).contains(scalar.value)
+                    || scalar.properties.isNoncharacterCodePoint {
+                    result += " "
+                } else {
+                    result.unicodeScalars.append(scalar)
+                }
+            }
+        }
+        return result
     }
 }
 
@@ -650,12 +702,12 @@ public enum FA2XMLParser {
 
     /// Parsuje dokument XML e-Faktury.
     public static func parse(data: Data) throws -> FA2InvoiceData {
-        let document: XMLDocument
-        do {
-            document = try XMLDocument(data: data, options: [])
-        } catch {
-            throw KSeFError.xmlParsingFailed("Dokument nie jest poprawnym XML: \(error.localizedDescription)")
-        }
+        try parse(SafeXML(data))
+    }
+
+    static func parse(_ source: SafeXML) throws -> FA2InvoiceData {
+        let data = source.data
+        let document = try source.document()
         guard let root = document.rootElement(), localName(of: root) == "Faktura" else {
             throw KSeFError.xmlParsingFailed("Brak elementu głównego <Faktura>.")
         }
@@ -767,6 +819,7 @@ public enum FA2XMLParser {
             isSelfInvoicing: isSelfInvoicing,
             saleDate: saleDate,
             attachments: attachments,
+            exemptionBasis: exemptionBasis(in: fa),
             rawXML: String(data: data, encoding: .utf8) ?? ""
         )
     }
@@ -776,7 +829,49 @@ public enum FA2XMLParser {
         try parse(data: Data(xml.utf8))
     }
 
+    /// Podstawa zwolnienia zapisana w dokumencie XML (nil, gdy brak albo
+    /// dokument jest nieczytelny).
+    static func exemptionBasis(inXML xml: String) -> VATExemptionBasis? {
+        guard xml.contains("P_19"),
+              let root = try? SafeXML(Data(xml.utf8)).document().rootElement()
+        else { return nil }
+        return exemptionBasis(in: root)
+    }
+
     // MARK: Bloki dokumentu
+
+    /// Podstawa zwolnienia: jedno z pól P_19A, P_19B, P_19C.
+    private static func exemptionBasis(in element: XMLElement) -> VATExemptionBasis? {
+        for kind in VATExemptionBasis.Kind.allCases {
+            if let value = text(of: kind.elementName, in: element),
+               let basis = VATExemptionBasis(kind: kind, text: value).normalized {
+                return basis
+            }
+        }
+        return nil
+    }
+
+    /// Kod stawki pozycji w słowniku FA(3). FA(2) miała jedno „0” i jedno
+    /// „np” — rodzaj sprzedaży wynika tam z wypełnionego pola sumy. Gdy
+    /// dokument wypełnia więcej niż jedno z nich, „0” pozostaje krajowym 0%,
+    /// a „np” nie jest doprecyzowywane. Nieznany tekst zostaje bez zmian.
+    private static func rateCode(_ raw: String, in fa: XMLElement) -> String {
+        guard let rate = VATRate.recognized(raw) else { return raw }
+        let candidates: [(field: String, rate: VATRate)]
+        switch raw {
+        case "0":
+            candidates = [("P_13_6_1", .zero), ("P_13_6_2", .zeroIntraCommunity),
+                          ("P_13_6_3", .zeroExport)]
+        case "np":
+            candidates = [("P_13_8", .outsideCountry), ("P_13_9", .outsideCountryEUService)]
+        default:
+            return rate.rawValue
+        }
+        let filled = candidates.filter {
+            (text(of: $0.field, in: fa).flatMap(Double.init) ?? 0) != 0
+        }
+        return (filled.count == 1 ? filled[0].rate : rate).rawValue
+    }
 
     /// Parsuje strukturę FA_RR(1) do wspólnego modelu danych faktury.
     private static func parseRR(root: XMLElement, rawData: Data) throws -> FA2InvoiceData {
@@ -870,11 +965,11 @@ public enum FA2XMLParser {
             let unitPrice = text(of: "P_9A", in: wiersz).flatMap(Double.init) ?? 0
             let netAmount = text(of: "P_11", in: wiersz).flatMap(Double.init)
                 ?? ((quantity * unitPrice * 100).rounded() / 100)
-            let rate = text(of: "P_12", in: wiersz) ?? ""
+            let rate = rateCode(text(of: "P_12", in: wiersz) ?? "", in: fa)
             // Pozycja OSS: stawka podatku od wartości dodanej w P_12_XII.
             let ossRate = text(of: "P_12_XII", in: wiersz).flatMap(Double.init)
             let multiplier = ossRate.map { $0 / 100 }
-                ?? VATRate(rawValue: rate)?.multiplier ?? 0
+                ?? VATRate(stored: rate).multiplier
             let vatAmount = ((netAmount * multiplier) * 100).rounded() / 100
 
             return FA2InvoiceLine(

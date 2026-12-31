@@ -67,12 +67,12 @@ public final class Product {
     }
 
     public var basePriceVatRate: VATRate {
-        get { VATRate(rawValue: basePriceVatRateRaw) ?? .standard }
+        get { VATRate(stored: basePriceVatRateRaw) }
         set { basePriceVatRateRaw = newValue.rawValue }
     }
 
     public var purchasePriceVatRate: VATRate {
-        get { VATRate(rawValue: purchasePriceVatRateRaw) ?? .standard }
+        get { VATRate(stored: purchasePriceVatRateRaw) }
         set { purchasePriceVatRateRaw = newValue.rawValue }
     }
 

@@ -41,9 +41,13 @@ public enum KSeFError: LocalizedError, Equatable {
     case validationFailed([InvoiceValidationError])
     case encryptionFailed(String)
     case noPublicKey
+    case publicKeyRejected
     case authenticationFailed(String)
     case authenticationTimeout
     case invoiceRejected(String)
+    case attachmentRequiresBatch
+    case invoiceAlreadySubmitted
+    case offlineHashMismatch
     case certificateEnrollmentFailed(String)
     case permissionOperationFailed(String)
     case batchPackageFailed(String)
@@ -66,13 +70,21 @@ public enum KSeFError: LocalizedError, Equatable {
         case .encryptionFailed(let details):
             return "Błąd kryptograficzny: \(details)"
         case .noPublicKey:
-            return "KSeF nie udostępnił certyfikatu klucza publicznego wymaganego do szyfrowania."
+            return "KSeF nie udostępnił ważnego certyfikatu klucza publicznego do szyfrowania. Sprawdź datę i godzinę na komputerze."
+        case .publicKeyRejected:
+            return "KSeF odrzucił klucz szyfrujący MF (21470). Spróbuj ponownie później."
         case .authenticationFailed(let details):
             return "Uwierzytelnienie w KSeF nie powiodło się: \(details)"
         case .authenticationTimeout:
             return "Przekroczono czas oczekiwania na uwierzytelnienie w KSeF."
         case .invoiceRejected(let details):
             return "KSeF odrzucił fakturę: \(details)"
+        case .attachmentRequiresBatch:
+            return "Fakturę z załącznikiem trzeba wysłać do KSeF w sesji wsadowej."
+        case .invoiceAlreadySubmitted:
+            return "Wysyłka tej faktury już trwa lub została zakończona. Sprawdź jej status w KSeF."
+        case .offlineHashMismatch:
+            return "Zapisany XML nie zgadza się ze skrótem z faktury offline. Wysyłka została wstrzymana."
         case .certificateEnrollmentFailed(let details):
             return "Wniosek o certyfikat KSeF nie powiódł się: \(details)"
         case .permissionOperationFailed(let details):
@@ -110,6 +122,9 @@ struct AuthChallengeResponse: Decodable {
 
 struct PublicKeyCertificateDTO: Decodable {
     let certificate: String
+    let publicKeyId: String
+    let validFrom: String
+    let validTo: String
     let usage: [String]
 }
 
@@ -121,6 +136,7 @@ struct InitTokenAuthRequest: Encodable {
     let challenge: String
     let contextIdentifier: ContextIdentifier
     let encryptedToken: String
+    let publicKeyId: String
 }
 
 struct TokenInfoDTO: Decodable {
@@ -195,13 +211,15 @@ struct FormCodeDTO: Encodable {
     let value: String
 }
 
+struct EncryptionInfoDTO: Encodable {
+    let encryptedSymmetricKey: String
+    let initializationVector: String
+    let publicKeyId: String
+}
+
 struct OpenOnlineSessionRequestDTO: Encodable {
-    struct EncryptionInfo: Encodable {
-        let encryptedSymmetricKey: String
-        let initializationVector: String
-    }
     let formCode: FormCodeDTO
-    let encryption: EncryptionInfo
+    let encryption: EncryptionInfoDTO
 }
 
 struct OpenOnlineSessionResponseDTO: Decodable {
@@ -229,14 +247,25 @@ struct SessionInvoiceStatusDTO: Decodable {
     let acquisitionDate: String?
 }
 
-/// Standardowy format błędu API (application/problem+json).
-struct ProblemDetailsDTO: Decodable {
-    struct ApiError: Decodable {
+/// Błędy w obu formatach API (ExceptionResponse i Problem Details).
+private struct APIErrorResponseDTO: Decodable {
+    struct Exception: Decodable {
+        struct Detail: Decodable { let exceptionCode: Int? }
+        let exceptionDetailList: [Detail]?
+    }
+    struct Problem: Decodable {
+        let code: Int?
         let description: String?
     }
+    let exception: Exception?
+    let errors: [Problem]?
     let title: String?
     let detail: String?
-    let errors: [ApiError]?
+
+    var rejectsPublicKey: Bool {
+        exception?.exceptionDetailList?.contains { $0.exceptionCode == 21470 } == true
+            || errors?.contains { $0.code == 21470 } == true
+    }
 }
 
 /// Wynik wysyłki faktury do KSeF.
@@ -290,11 +319,11 @@ public struct KSeFInvoiceProcessingResult: Equatable, Sendable {
 /// 1. `POST /auth/challenge` — pobranie wyzwania i znacznika czasu,
 /// 2. zaszyfrowanie ciągu `token|timestampMs` RSA-OAEP (SHA-256) kluczem publicznym MF,
 /// 3. `POST /auth/ksef-token` — rozpoczęcie operacji uwierzytelnienia,
-/// 4. `GET /auth/{referenceNumber}` — odpytywanie o status do kodu 200,
+/// 4. `GET /auth/rev2/{referenceNumber}` — odpytywanie o status do kodu 200,
 /// 5. `POST /auth/token/redeem` — wymiana na właściwy `accessToken` (JWT).
 ///
-/// Wysyłka faktur odbywa się w sesji interaktywnej z obowiązkowym szyfrowaniem
-/// AES-256-CBC (klucz symetryczny zaszyfrowany kluczem publicznym MF).
+/// Sesje interaktywne i wsadowe wymagają szyfrowania AES-256-CBC.
+/// Faktury z załącznikiem obsługuje sesja wsadowa.
 public final class KSeFService {
 
     /// Resolver klucza publicznego z certyfikatu DER — podmieniany w testach,
@@ -336,7 +365,7 @@ public final class KSeFService {
         nip: String,
         authToken: String,
         certificate: KSeFCertificate? = nil,
-        transport: HTTPTransport = URLSession.shared,
+        transport: HTTPTransport = AppHTTP.session,
         publicKeyResolver: @escaping PublicKeyResolver = KSeFCrypto.publicKey(fromDERCertificate:)
     ) {
         self.environment = environment
@@ -410,23 +439,20 @@ public final class KSeFService {
         let challengeData = try await perform(path: "auth/challenge", method: "POST", body: nil, bearer: nil)
         let challenge: AuthChallengeResponse = try decode(challengeData)
 
-        // 2. Szyfrowanie "token|timestampMs" kluczem publicznym MF.
-        let publicKey = try await fetchEncryptionKey(usage: "KsefTokenEncryption")
-        let plaintext = Data("\(authToken)|\(challenge.timestampMs)".utf8)
-        let encryptedToken = try KSeFCrypto.rsaEncryptOAEPSHA256(plaintext, publicKey: publicKey)
-
-        // 3. Rozpoczęcie operacji uwierzytelnienia.
-        let initRequest = InitTokenAuthRequest(
-            challenge: challenge.challenge,
-            contextIdentifier: .init(type: "Nip", value: nip),
-            encryptedToken: encryptedToken.base64EncodedString()
-        )
-        let initData = try await perform(
+        // 2–3. Szyfrowanie „token|timestampMs” i rozpoczęcie uwierzytelnienia.
+        let initData = try await postEncrypted(
             path: "auth/ksef-token",
-            method: "POST",
-            body: try JSONEncoder().encode(initRequest),
+            usage: "KsefTokenEncryption",
+            plaintext: Data("\(authToken)|\(challenge.timestampMs)".utf8),
             bearer: nil
-        )
+        ) { encryptedToken, publicKeyId in
+            InitTokenAuthRequest(
+                challenge: challenge.challenge,
+                contextIdentifier: .init(type: "Nip", value: nip),
+                encryptedToken: encryptedToken,
+                publicKeyId: publicKeyId
+            )
+        }
         let initResponse: AuthInitResponse = try decode(initData)
         let operationToken = initResponse.authenticationToken.token
 
@@ -448,7 +474,7 @@ public final class KSeFService {
     private func waitForAuthentication(referenceNumber: String, operationToken: String) async throws {
         for attempt in 0..<maxPollAttempts {
             let statusData = try await perform(
-                path: "auth/\(referenceNumber)",
+                path: "auth/rev2/\(referenceNumber)",
                 method: "GET",
                 body: nil,
                 bearer: operationToken
@@ -479,17 +505,59 @@ public final class KSeFService {
         }
     }
 
-    /// Pobiera certyfikat klucza publicznego MF o wskazanym przeznaczeniu
-    /// i zwraca gotowy do użycia klucz publiczny. Wewnętrzny — używany też
-    /// przez sesję wsadową (KSeFBatchService).
-    func fetchEncryptionKey(usage: String) async throws -> SecKey {
+    /// Przy rotacji MF publikuje z wyprzedzeniem także przyszłe certyfikaty.
+    /// Spośród ważnych wybieramy najnowszy, pomijając odrzucony klucz.
+    private func fetchEncryptionKey(
+        usage: String, excluding rejectedId: String?
+    ) async throws -> (key: SecKey, id: String) {
         let data = try await perform(path: "security/public-key-certificates", method: "GET", body: nil, bearer: nil)
         let certificates: [PublicKeyCertificateDTO] = try decode(data)
-        guard let match = certificates.first(where: { $0.usage.contains(usage) }),
+        let now = Date.now
+        let valid = certificates.compactMap { cert -> (cert: PublicKeyCertificateDTO, from: Date)? in
+            guard cert.usage.contains(usage), !cert.publicKeyId.isEmpty, cert.publicKeyId != rejectedId,
+                  let from = Self.parseKSeFTimestamp(cert.validFrom), from <= now,
+                  let to = Self.parseKSeFTimestamp(cert.validTo), now <= to else { return nil }
+            return (cert, from)
+        }
+        guard let match = valid.max(by: { $0.from < $1.from })?.cert,
               let der = Data(base64Encoded: match.certificate) else {
             throw KSeFError.noPublicKey
         }
-        return try publicKeyResolver(der)
+        return (try publicKeyResolver(der), match.publicKeyId)
+    }
+
+    /// Tylko odrzucenie selektora klucza (HTTP 400, kod 21470) pozwala
+    /// ponowić POST. Ponowienie nie obejmuje wysyłki faktury ani części ZIP.
+    private func postEncrypted<Request: Encodable>(
+        path: String, usage: String, plaintext: Data, bearer: String?,
+        request: (_ ciphertext: String, _ publicKeyId: String) -> Request
+    ) async throws -> Data {
+        var rejectedId: String?
+        while true {
+            let (key, id) = try await fetchEncryptionKey(usage: usage, excluding: rejectedId)
+            let encrypted = try KSeFCrypto.rsaEncryptOAEPSHA256(plaintext, publicKey: key)
+            let body = try JSONEncoder().encode(request(encrypted.base64EncodedString(), id))
+            do {
+                return try await perform(path: path, method: "POST", body: body, bearer: bearer)
+            } catch KSeFError.publicKeyRejected where rejectedId == nil {
+                rejectedId = id
+            }
+        }
+    }
+
+    /// W obu rodzajach sesji selektor to część obiektu „encryption”.
+    func openSession<Request: Encodable>(
+        path: String, aesKey: Data, iv: Data, request: (EncryptionInfoDTO) -> Request
+    ) async throws -> Data {
+        try await postEncrypted(
+            path: path, usage: "SymmetricKeyEncryption", plaintext: aesKey, bearer: try requireAccessToken()
+        ) { encryptedKey, publicKeyId in
+            request(EncryptionInfoDTO(
+                encryptedSymmetricKey: encryptedKey,
+                initializationVector: iv.base64EncodedString(),
+                publicKeyId: publicKeyId
+            ))
+        }
     }
 
     // MARK: Pobieranie faktur (inbound)
@@ -535,7 +603,7 @@ public final class KSeFService {
 
             for metadata in page.invoices {
                 let skipDocument = skipDocumentsFor.contains(metadata.ksefNumber)
-                invoices.append(await buildInvoice(from: metadata, skipDocument: skipDocument))
+                invoices.append(try await buildInvoice(from: metadata, skipDocument: skipDocument))
             }
 
             guard page.hasMore == true else { break }
@@ -566,13 +634,15 @@ public final class KSeFService {
 
     /// Buduje dane faktury: preferuje sparsowany dokument XML,
     /// a przy niepowodzeniu pobrania/parsowania korzysta z metadanych.
-    private func buildInvoice(from metadata: KSeFInvoiceMetadata, skipDocument: Bool = false) async -> FA2InvoiceData {
+    private func buildInvoice(from metadata: KSeFInvoiceMetadata, skipDocument: Bool = false) async throws -> FA2InvoiceData {
         var rawXML = ""
         var parsed: FA2InvoiceData?
 
         if !skipDocument, let xmlData = try? await downloadInvoice(ksefNumber: metadata.ksefNumber) {
+            // Nie zapisuj odrzuconego dokumentu przez awaryjną ścieżkę metadanych.
+            let source = try SafeXML(xmlData)
             rawXML = String(data: xmlData, encoding: .utf8) ?? ""
-            parsed = try? FA2XMLParser.parse(data: xmlData)
+            parsed = try? FA2XMLParser.parse(source)
         }
 
         if var invoice = parsed {
@@ -617,6 +687,7 @@ public final class KSeFService {
     /// lub numer referencyjny przesyłki, jeśli numer nie został jeszcze nadany.
     public func sendInvoice(_ draft: InvoiceDraft) async throws -> KSeFSendResult {
         // Walidacja przed jakąkolwiek komunikacją sieciową.
+        guard draft.attachments.isEmpty else { throw KSeFError.attachmentRequiresBatch }
         let errors = InvoiceValidator.validate(draft)
         guard errors.isEmpty else {
             throw KSeFError.validationFailed(errors)
@@ -629,35 +700,31 @@ public final class KSeFService {
     /// dosyłania dokumentów offline24: wysłane bajty muszą być identyczne
     /// z tymi, z których policzono skrót do kodów QR na wydruku.
     public func sendInvoiceXML(_ xmlData: Data, offlineMode: Bool) async throws -> KSeFSendResult {
+        // Samo offlineMode nie oznacza korekty technicznej. Ta operacja
+        // nie przesyła hashOfCorrectedInvoice, więc nie podlega wyjątkowi MF.
+        guard try !FA3AttachmentBlock.isPresent(in: xmlData) else {
+            throw KSeFError.attachmentRequiresBatch
+        }
         try await ensureAuthenticated()
         let xml = String(decoding: xmlData, as: UTF8.self)
 
         // 1. Klucz symetryczny sesji, zaszyfrowany kluczem publicznym MF.
-        let publicKey = try await fetchEncryptionKey(usage: "SymmetricKeyEncryption")
         let aesKey = try KSeFCrypto.randomBytes(32)
         let iv = try KSeFCrypto.randomBytes(16)
-        let encryptedKey = try KSeFCrypto.rsaEncryptOAEPSHA256(aesKey, publicKey: publicKey)
 
         // 2. Otwarcie sesji dla schemy wskazanej przez dokument. FA_RR(1)
         // ma osobny formCode; rozpoznanie z XML obsługuje też kolejkę offline.
         let schema = KSeFInvoiceSchema.detect(in: xmlData)
-        let openRequest = OpenOnlineSessionRequestDTO(
-            formCode: FormCodeDTO(
-                systemCode: schema.systemCode,
-                schemaVersion: schema.schemaVersion,
-                value: schema.value
-            ),
-            encryption: .init(
-                encryptedSymmetricKey: encryptedKey.base64EncodedString(),
-                initializationVector: iv.base64EncodedString()
+        let sessionData = try await openSession(path: "sessions/online", aesKey: aesKey, iv: iv) { encryption in
+            OpenOnlineSessionRequestDTO(
+                formCode: FormCodeDTO(
+                    systemCode: schema.systemCode,
+                    schemaVersion: schema.schemaVersion,
+                    value: schema.value
+                ),
+                encryption: encryption
             )
-        )
-        let sessionData = try await perform(
-            path: "sessions/online",
-            method: "POST",
-            body: try JSONEncoder().encode(openRequest),
-            bearer: try requireAccessToken()
-        )
+        }
         let session: OpenOnlineSessionResponseDTO = try decode(sessionData)
 
         // 3. Wysyłka zaszyfrowanej faktury wraz ze skrótami SHA-256.
@@ -849,23 +916,24 @@ public final class KSeFService {
                 continue
             }
             guard (200...299).contains(response.statusCode) else {
-                throw KSeFError.badStatus(code: response.statusCode, message: errorMessage(from: data))
+                throw apiError(statusCode: response.statusCode, data: data)
             }
             return data
         }
     }
 
-    /// Wyciąga czytelny opis błędu z odpowiedzi serwera.
-    private func errorMessage(from data: Data) -> String {
-        if let problem = try? JSONDecoder().decode(ProblemDetailsDTO.self, from: data) {
+    /// Kod rotacji rozpoznajemy wyłącznie w polach liczbowych błędu HTTP 400.
+    private func apiError(statusCode: Int, data: Data) -> KSeFError {
+        if let problem = try? JSONDecoder().decode(APIErrorResponseDTO.self, from: data) {
+            if statusCode == 400, problem.rejectsPublicKey { return .publicKeyRejected }
             let errorList = (problem.errors ?? []).compactMap(\.description)
             let parts = [problem.detail ?? problem.title].compactMap { $0 } + errorList
             if !parts.isEmpty {
-                return parts.joined(separator: " ")
+                return .badStatus(code: statusCode, message: parts.joined(separator: " "))
             }
         }
         let raw = String(data: data, encoding: .utf8) ?? ""
-        return String(raw.prefix(300))
+        return .badStatus(code: statusCode, message: String(raw.prefix(300)))
     }
 
     /// Dekoduje odpowiedź JSON, mapując błędy na `KSeFError.invalidResponse`.

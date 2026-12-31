@@ -37,39 +37,21 @@ public enum InvoiceEmailService {
         includeXML: Bool,
         bilingualPDF: Bool = false
     ) throws {
-        guard let service = NSSharingService(named: .composeEmail) else {
-            throw InvoiceEmailError.composeUnavailable
-        }
-
-        var items: [Any] = [body]
+        var attachments: [(name: String, data: Data)] = []
         let baseName = InvoiceEmailComposer.attachmentBaseName(for: invoice)
-        let directory = FileManager.default.temporaryDirectory
-            .appending(path: "KsefiarzEmail-\(UUID().uuidString)", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-
         if includePDF {
             guard let pdfData = InvoicePDFGenerator.pdfData(for: invoice, bilingual: bilingualPDF) else {
                 throw InvoiceEmailError.missingPDF
             }
-            let url = directory.appending(path: "\(baseName).pdf")
-            try pdfData.write(to: url)
-            items.append(url)
+            attachments.append(("\(baseName).pdf", pdfData))
         }
         if includeXML {
             guard let xml = invoice.rawXmlContent, !xml.isEmpty else {
                 throw InvoiceEmailError.missingXML
             }
-            let url = directory.appending(path: "\(baseName).xml")
-            try Data(xml.utf8).write(to: url)
-            items.append(url)
+            attachments.append(("\(baseName).xml", Data(xml.utf8)))
         }
-
-        service.recipients = recipient.isEmpty ? [] : [recipient]
-        service.subject = subject
-        guard service.canPerform(withItems: items) else {
-            throw InvoiceEmailError.composeUnavailable
-        }
-        service.perform(withItems: items)
+        try compose(recipient: recipient, subject: subject, body: body, attachments: attachments)
     }
 
     /// Otwiera okno nowej wiadomości z dowolnym dokumentem (np. wezwaniem
@@ -81,21 +63,24 @@ public enum InvoiceEmailService {
         attachmentName: String,
         attachmentData: Data
     ) throws {
+        try compose(recipient: recipient, subject: subject, body: body,
+                    attachments: [(attachmentName, attachmentData)])
+    }
+
+    private static func compose(
+        recipient: String, subject: String, body: String, attachments: [(name: String, data: Data)]
+    ) throws {
         guard let service = NSSharingService(named: .composeEmail) else {
             throw InvoiceEmailError.composeUnavailable
         }
-        let directory = FileManager.default.temporaryDirectory
-            .appending(path: "KsefiarzEmail-\(UUID().uuidString)", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let url = directory.appending(path: attachmentName)
-        try attachmentData.write(to: url)
-
-        let items: [Any] = [body, url]
-        service.recipients = recipient.isEmpty ? [] : [recipient]
-        service.subject = subject
-        guard service.canPerform(withItems: items) else {
-            throw InvoiceEmailError.composeUnavailable
+        try EmailAttachmentFiles.withFiles(attachments, in: FileManager.default.temporaryDirectory) { urls in
+            let items: [Any] = [body] + urls
+            service.recipients = recipient.isEmpty ? [] : [recipient]
+            service.subject = subject
+            guard service.canPerform(withItems: items) else {
+                throw InvoiceEmailError.composeUnavailable
+            }
+            service.perform(withItems: items)
         }
-        service.perform(withItems: items)
     }
 }

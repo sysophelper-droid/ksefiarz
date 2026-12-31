@@ -85,7 +85,15 @@ struct CertificateSettingsSection: View {
         } header: {
             Text("Certyfikaty KSeF")
         } footer: {
-            Text("Certyfikat uwierzytelniający (typ 1) to preferowany sposób logowania do KSeF — tokeny API mają przestać działać (zapowiadane: koniec 2026 r.). Aplikacja loguje się certyfikatem, a przy niepowodzeniu wraca do tokenu. Certyfikat offline (typ 2) służy wyłącznie do podpisywania kodu QR „CERTYFIKAT” na dokumentach trybu offline24. Na środowisku produkcyjnym pierwszy certyfikat pozyskasz w Aplikacji Podatnika KSeF 2.0 (wymaga podpisu kwalifikowanego lub Profilu Zaufanego) i zaimportujesz z pliku — kolejne aplikacja odnowi sama. KSeF wydaje certyfikat jako plik .crt wraz z osobnym, zaszyfrowanym kluczem prywatnym — wskaż oba, a aplikacja zapyta o hasło do klucza. Obsługiwane są też pliki .p12/.pfx oraz PEM z kluczem jawnym. Certyfikaty i klucze prywatne są przechowywane w pęku kluczy, osobno dla każdego środowiska; nie trafiają do kopii zapasowych.")
+            Text("""
+            Aplikacja najpierw próbuje zalogować się certyfikatem uwierzytelniającym (typ 1). Jeśli to się nie uda, używa skonfigurowanego tokenu KSeF.
+
+            Tokeny utworzone przed 1.01.2027 są ważne do 30.11.2027. Tokeny utworzone dotychczasową metodą od 1.01 do 30.09.2027 są ważne przez 90 dni od utworzenia. Nowe tokeny KSeF mogą być ważne do 365 dni (domyślnie 90 dni).
+
+            Certyfikat offline (typ 2) służy wyłącznie do podpisywania kodu QR „CERTYFIKAT” na dokumentach trybu offline24. Na produkcji pierwszy certyfikat uzyskasz w Aplikacji Podatnika KSeF 2.0 za pomocą podpisu kwalifikowanego lub Profilu Zaufanego. Zaimportuj go z pliku, a kolejne aplikacja odnowi sama.
+
+            Wskaż plik .crt oraz osobny, zaszyfrowany klucz prywatny. Aplikacja poprosi o hasło do klucza. Obsługuje też pliki .p12/.pfx oraz PEM z kluczem jawnym. Certyfikaty i klucze prywatne pozostają w pęku kluczy, osobno dla każdego środowiska. Kopie zapasowe ich nie zawierają.
+            """)
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }

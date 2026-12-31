@@ -130,7 +130,7 @@ struct PermissionsServiceEdgeCasesTests {
         transport.routeOK("security/public-key-certificates", data: AuthFixtures.certificates)
         transport.routeOK("auth/ksef-token", data: AuthFixtures.authInit)
         transport.routeOK("auth/token/redeem", data: AuthFixtures.tokens)
-        transport.routeOK("auth/AUTH-REF-1", data: AuthFixtures.authOK)
+        transport.routeOK("auth/rev2/AUTH-REF-1", data: AuthFixtures.authOK)
     }
 
     private let operationOK_perms = Data(#"{"status":{"code":200,"description":"OK"}}"#.utf8)
