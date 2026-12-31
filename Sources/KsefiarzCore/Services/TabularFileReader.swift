@@ -207,10 +207,10 @@ private enum XLSXReader {
             throw TabularFileReaderError.invalidWorkbook("brak pierwszego arkusza")
         }
         let sheetPath = normalizedSheetPath(target)
-        let sharedStrings = (try? archive.optionalEntry("xl/sharedStrings.xml"))
-            .flatMap { try? SharedStringsXML.parse($0) } ?? []
-        let cellStyles = (try? archive.optionalEntry("xl/styles.xml"))
-            .flatMap { try? StylesXML.parse($0) } ?? []
+        let sharedStrings = try archive.optionalEntry("xl/sharedStrings.xml")
+            .map(SharedStringsXML.parse) ?? []
+        let cellStyles = try archive.optionalEntry("xl/styles.xml")
+            .map(StylesXML.parse) ?? []
         let rows = try SheetXML.parse(
             try archive.requiredEntry(sheetPath),
             sharedStrings: sharedStrings,
@@ -282,11 +282,7 @@ private final class WorkbookXML: NSObject, XMLParserDelegate {
 
     static func parse(_ data: Data) throws -> WorkbookXML {
         let delegate = WorkbookXML()
-        let parser = XMLParser(data: data)
-        parser.delegate = delegate
-        guard parser.parse() else {
-            throw TabularFileReaderError.invalidWorkbook("uszkodzony workbook.xml")
-        }
+        try SafeXML.parseWorkbookPart(data, delegate: delegate, failure: "uszkodzony workbook.xml")
         return delegate
     }
 
@@ -309,11 +305,7 @@ private final class RelationshipsXML: NSObject, XMLParserDelegate {
 
     static func parse(_ data: Data) throws -> [String: String] {
         let delegate = RelationshipsXML()
-        let parser = XMLParser(data: data)
-        parser.delegate = delegate
-        guard parser.parse() else {
-            throw TabularFileReaderError.invalidWorkbook("uszkodzony plik relacji")
-        }
+        try SafeXML.parseWorkbookPart(data, delegate: delegate, failure: "uszkodzony plik relacji")
         return delegate.relationships
     }
 
@@ -333,11 +325,7 @@ private final class SharedStringsXML: NSObject, XMLParserDelegate {
 
     static func parse(_ data: Data) throws -> [String] {
         let delegate = SharedStringsXML()
-        let parser = XMLParser(data: data)
-        parser.delegate = delegate
-        guard parser.parse() else {
-            throw TabularFileReaderError.invalidWorkbook("uszkodzona tabela tekstów")
-        }
+        try SafeXML.parseWorkbookPart(data, delegate: delegate, failure: "uszkodzona tabela tekstów")
         return delegate.values
     }
 
@@ -371,11 +359,7 @@ private final class StylesXML: NSObject, XMLParserDelegate {
 
     static func parse(_ data: Data) throws -> [CellStyle] {
         let delegate = StylesXML()
-        let parser = XMLParser(data: data)
-        parser.delegate = delegate
-        guard parser.parse() else {
-            throw TabularFileReaderError.invalidWorkbook("uszkodzone style")
-        }
+        try SafeXML.parseWorkbookPart(data, delegate: delegate, failure: "uszkodzone style")
         return delegate.cellStyles
     }
 
@@ -443,11 +427,7 @@ private final class SheetXML: NSObject, XMLParserDelegate {
 
     static func parse(_ data: Data, sharedStrings: [String], cellStyles: [StylesXML.CellStyle], uses1904Dates: Bool) throws -> [[String]] {
         let delegate = SheetXML(sharedStrings: sharedStrings, cellStyles: cellStyles, uses1904Dates: uses1904Dates)
-        let parser = XMLParser(data: data)
-        parser.delegate = delegate
-        guard parser.parse() else {
-            throw TabularFileReaderError.invalidWorkbook("uszkodzony arkusz")
-        }
+        try SafeXML.parseWorkbookPart(data, delegate: delegate, failure: "uszkodzony arkusz")
         return delegate.rows
     }
 

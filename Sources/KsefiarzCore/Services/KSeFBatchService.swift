@@ -187,6 +187,7 @@ extension KSeFService {
         onPhase: (@MainActor (KSeFBatchPhase) -> Void)? = nil
     ) async throws -> KSeFBatchSendResult {
         guard !files.isEmpty else { throw KSeFError.invalidResponse }
+        for file in files { _ = try SafeXML(file.content) }
         try await ensureAuthenticated()
 
         // 1–2. Paczka ZIP i podział na części (czysta logika, testowana osobno).
