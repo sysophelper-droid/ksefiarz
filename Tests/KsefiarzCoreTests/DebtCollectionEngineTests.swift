@@ -173,10 +173,11 @@ struct DebtCollectionEngineTests {
     func reminderPDFAndNoEPUPDF() {
         let items = PaymentDemandEngine.items(
             for: [makeInvoice()],
-            annualRatePercent: 0,
+            interestMode: nil,
             asOf: now
         )
         #expect(items.first?.interest == 0)
+        #expect(items.first?.interestPeriods.isEmpty == true)
         var document = PaymentDemandDocument(
             kind: .reminder,
             sellerName: "ACME Sp. z o.o.",
@@ -187,7 +188,7 @@ struct DebtCollectionEngineTests {
             buyerNIP: "1111111111",
             buyerAddress: "",
             items: items,
-            annualRatePercent: 0,
+            interestMode: .statutory(.standard),
             paymentDays: 7
         )
         let pdf = PaymentDemandPDFGenerator.pdfData(for: document)
@@ -364,6 +365,9 @@ struct DebtCollectionEngineTests {
         // Odsetki liczone od dnia następnego po terminie płatności.
         #expect(text.contains("od dnia 01.07.2026 do dnia zapłaty"))
         #expect(text.contains("od dnia 01.06.2026 do dnia zapłaty"))
+        // Żądanie opisowe: rodzaj odsetek bez stopy, która zmienia się co pół roku.
+        #expect(text.contains("z odsetkami ustawowymi za opóźnienie w transakcjach handlowych"))
+        #expect(!text.contains("%"))
         // Dowody: obie faktury i wezwanie z datą.
         #expect(text.contains("Faktura nr FV/1/2026 z dnia 01.06.2026"))
         #expect(text.contains("Wezwanie do zapłaty z dnia 05.07.2026"))

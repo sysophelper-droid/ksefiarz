@@ -519,7 +519,7 @@ struct RenderingGapsTests {
             buyerNIP: "1111111111",
             buyerAddress: "ul. Dłużna 5, Warszawa",
             items: items,
-            annualRatePercent: 11.25,
+            interestMode: .manual(11.25),
             paymentDays: 7
         )
 
