@@ -349,7 +349,7 @@ public struct PaymentDemandView: View {
                     }
                 }
             }
-            ForEach(PaymentDemandEngine.interestWarnings(mode: interestMode, items: items), id: \.self) { warning in
+            ForEach(PaymentDemandEngine.interestWarnings(mode: interestMode, items: items, buyerTaxID: selectedBuyerNIP), id: \.self) { warning in
                 Label {
                     Text(warning).font(.caption)
                 } icon: {

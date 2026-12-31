@@ -200,16 +200,23 @@ public enum PaymentDemandEngine {
     }
 
     /// Ostrzeżenia dla użytkownika o stopach, które mogą nie być właściwe.
+    /// - Parameter buyerTaxID: identyfikator dłużnika; pusty może oznaczać
+    ///   konsumenta, którego stawki transakcji handlowych nie dotyczą.
     public static func interestWarnings(
         mode: InterestRateMode,
-        items: [PaymentDemandItem]
+        items: [PaymentDemandItem],
+        buyerTaxID: String
     ) -> [String] {
         if case .manual(let percent) = mode {
             return percent > 0 ? [] : [
                 "Stopa własna wynosi \(percentText(percent)) — odsetki nie zostaną naliczone."
             ]
         }
-        return appliedRates(in: items).compactMap { period in
+        let consumerWarning = buyerTaxID.contains(where: \.isNumber) ? [] : [
+            "Dłużnik nie ma NIP. Jeżeli to konsument, stawki transakcji handlowych są za wysokie — "
+                + "należą się odsetki z art. 481 Kodeksu cywilnego. Wybierz „Własna” i wpisz właściwą stopę."
+        ]
+        return consumerWarning + appliedRates(in: items).compactMap { period in
             let range = "\(dateText(period.start))–\(dateText(period.end))"
             let rate = "\(percentText(period.ratePercent)) (\(period.source ?? ""))"
             switch period.basis {

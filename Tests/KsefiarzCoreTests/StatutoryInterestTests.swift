@@ -174,15 +174,29 @@ struct StatutoryInterestTests {
         #expect(item.interestPeriods.map(\.days) == [10, 10])
         #expect(item.interestPeriods.map(\.ratePercent) == [13.75, 13.75])
         #expect(item.interestPeriods.map(\.basis) == [.announced, .afterLastAnnouncement])
-        let warnings = PaymentDemandEngine.interestWarnings(mode: .statutory(.standard), items: [item])
+        let warnings = PaymentDemandEngine.interestWarnings(mode: .statutory(.standard), items: [item], buyerTaxID: "5260250274")
         #expect(warnings.count == 1)
         #expect(warnings.first?.contains("01.07.2027–10.07.2027") == true)
         #expect(warnings.first?.contains("13,75%") == true)
         #expect(warnings.first?.contains("sprawdź nowe obwieszczenie") == true)
         // Ostatni dzień znanej stawki jeszcze nie ostrzega.
         #expect(PaymentDemandEngine.interestWarnings(
-            mode: .statutory(.standard), items: [self.item("2027-06-20", "2027-06-30")]
+            mode: .statutory(.standard), items: [self.item("2027-06-20", "2027-06-30")],
+            buyerTaxID: "5260250274"
         ).isEmpty)
+    }
+
+    @Test("Dłużnik bez NIP: ostrzeżenie o konsumencie tylko przy stawkach ustawowych")
+    func buyerWithoutTaxID() {
+        let item = item("2026-07-10", "2026-08-10")
+        for taxID in ["", " - "] {
+            let warnings = PaymentDemandEngine.interestWarnings(
+                mode: .statutory(.standard), items: [item], buyerTaxID: taxID
+            )
+            #expect(warnings.count == 1)
+            #expect(warnings.first?.contains("art. 481 Kodeksu cywilnego") == true)
+        }
+        #expect(PaymentDemandEngine.interestWarnings(mode: .manual(9.25), items: [item], buyerTaxID: "").isEmpty)
     }
 
     @Test("Przed początkiem tabeli: najstarsza stopa i ostrzeżenie zamiast cichego zera")
@@ -191,7 +205,7 @@ struct StatutoryInterestTests {
         #expect(item.interestPeriods.map(\.days) == [10, 10])
         #expect(item.interestPeriods.map(\.basis) == [.beforeFirstAnnouncement, .announced])
         #expect(item.interest == 5.21) // 1000 × 20 × 9,5 / 36 500
-        let warnings = PaymentDemandEngine.interestWarnings(mode: .statutory(.standard), items: [item])
+        let warnings = PaymentDemandEngine.interestWarnings(mode: .statutory(.standard), items: [item], buyerTaxID: "5260250274")
         #expect(warnings.count == 1)
         #expect(warnings.first?.contains("22.12.2015–31.12.2015") == true)
         // Opóźnienie w całości sprzed tabeli też jest policzone.
@@ -221,7 +235,7 @@ struct StatutoryInterestTests {
         #expect(result.first?.source == nil)
         // 5000 × 207 × 20 / 36 500 = 567,123…
         #expect(PaymentDemandEngine.interest(amount: 5_000, periods: result) == 567.12)
-        #expect(PaymentDemandEngine.interestWarnings(mode: mode, items: []).isEmpty)
+        #expect(PaymentDemandEngine.interestWarnings(mode: mode, items: [], buyerTaxID: "5260250274").isEmpty)
     }
 
     @Test("Własna stopa 0% nie nalicza odsetek, ale ostrzega")
@@ -229,7 +243,7 @@ struct StatutoryInterestTests {
         #expect(PaymentDemandEngine.interest(
             amount: 100, from: day("2026-01-01"), to: day("2026-02-01"), mode: .manual(0)
         ) == 0)
-        #expect(PaymentDemandEngine.interestWarnings(mode: .manual(0), items: []).count == 1)
+        #expect(PaymentDemandEngine.interestWarnings(mode: .manual(0), items: [], buyerTaxID: "5260250274").count == 1)
     }
 
     @Test("Klucz demand.interestRate: brak wartości = automat, zapisana wartość = własna stopa")
