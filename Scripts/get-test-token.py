@@ -47,7 +47,16 @@ def api(method, path, *, bearer=None, body=None, content_type=None):
         json=body if data is None and body is not None else None, timeout=30,
     )
     if response.status_code >= 400:
-        sys.exit(f"BŁĄD {method} {path}: HTTP {response.status_code}")
+        # Nie wypisuj treści odpowiedzi ani danych żądania uwierzytelniającego.
+        try:
+            details = response.json()["exception"]["exceptionDetailList"]
+            codes = [str(item["exceptionCode"]) for item in details if isinstance(item.get("exceptionCode"), int)]
+        except (ValueError, KeyError, TypeError):
+            codes = []
+        reason = f", kod KSeF {', '.join(codes)}" if codes else ""
+        if "26006" in codes:
+            reason += " (osiągnięto limit tokenów w kontekście)"
+        sys.exit(f"BŁĄD {method} {path}: HTTP {response.status_code}{reason}")
     return response.json() if response.text else {}
 
 

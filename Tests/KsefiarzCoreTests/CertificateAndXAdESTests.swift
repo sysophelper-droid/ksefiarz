@@ -13,7 +13,7 @@ private final class InMemorySecretStorage: SecretStorage {
 }
 
 /// Buduje testowy certyfikat KSeF (self-signed, RSA-2048) z pieczęcią VATPL-{NIP}.
-private func makeTestCertificate(nip: String = "5265877635") throws -> KSeFCertificate {
+func makeTestCertificate(nip: String = "5265877635") throws -> KSeFCertificate {
     let key = try X509Builder.generateRSAKeyPair()
     let der = try X509Builder.makeSelfSignedCertificate(
         subject: [

@@ -2,6 +2,32 @@ import Foundation
 import Testing
 @testable import KsefiarzCore
 
+/// Wspólne bezpieczniki obu testów wysyłki. XAdES z certyfikatem
+/// tymczasowym działa także po wyczerpaniu limitu tokenów testowego NIP.
+struct LiveSendConfiguration {
+    let nip: String
+    private let useXAdES: Bool
+
+    static var current: Self? {
+        let env = ProcessInfo.processInfo.environment
+        guard env["KSEF_LIVE_SEND"] == "1", env["KSEF_LIVE_ENV"] == "test",
+              let nip = env["KSEF_LIVE_NIP"], !nip.isEmpty else { return nil }
+        let useXAdES = env["KSEF_LIVE_XADES"] == "1"
+        guard useXAdES ? nip == "9999999999" : env["KSEF_LIVE_TOKEN"]?.isEmpty == false else { return nil }
+        return Self(nip: nip, useXAdES: useXAdES)
+    }
+
+    func makeService() throws -> KSeFService {
+        if useXAdES {
+            return KSeFService(
+                environment: .test, nip: nip, authToken: "", certificate: try makeTestCertificate(nip: nip)
+            )
+        }
+        let token = try #require(ProcessInfo.processInfo.environment["KSEF_LIVE_TOKEN"])
+        return KSeFService(environment: .test, nip: nip, authToken: token)
+    }
+}
+
 /// Wysyłka faktury NA ŻYWO — WYŁĄCZNIE środowisko testowe KSeF.
 ///
 /// Test jest podwójnie zabezpieczony przed produkcją:
@@ -9,29 +35,17 @@ import Testing
 /// 2. `KSeFService` jest tworzony z zaszytym `.test` — nawet błędna zmienna
 ///    środowiskowa nie skieruje wysyłki na produkcję.
 ///
-/// Uruchomienie (token testowy ze Scripts/get-test-token.py):
+/// Zamiast tokenu można jawnie wybrać KSEF_LIVE_XADES=1 dla NIP 9999999999.
+/// Uruchomienie z tokenem testowym ze Scripts/get-test-token.py:
 /// KSEF_LIVE_SEND=1 KSEF_LIVE_ENV=test KSEF_LIVE_NIP=... KSEF_LIVE_TOKEN=... \
 ///   swift test --filter LiveSendTests
 @Suite("Wysyłka faktury na żywo (środowisko testowe)")
 struct LiveSendTests {
 
-    static var credentials: (nip: String, token: String)? {
-        let env = ProcessInfo.processInfo.environment
-        guard env["KSEF_LIVE_SEND"] == "1",
-              env["KSEF_LIVE_ENV"] == KSeFEnvironment.test.rawValue,
-              let nip = env["KSEF_LIVE_NIP"], !nip.isEmpty,
-              let token = env["KSEF_LIVE_TOKEN"], !token.isEmpty else { return nil }
-        return (nip, token)
-    }
-
-    @Test("Pełny cykl wystawienia: wysyłka FA(3), numer KSeF, UPO", .enabled(if: credentials != nil))
+    @Test("Pełny cykl wystawienia: wysyłka FA(3), numer KSeF, UPO", .enabled(if: LiveSendConfiguration.current != nil))
     func pelnyCyklWystawienia() async throws {
-        let credentials = try #require(Self.credentials)
-        let service = KSeFService(
-            environment: .test,
-            nip: credentials.nip,
-            authToken: credentials.token
-        )
+        let credentials = try #require(LiveSendConfiguration.current)
+        let service = try credentials.makeService()
 
         // Unikatowy numer faktury per przebieg — KSeF odrzuca duplikaty
         // numeru w obrębie tego samego wystawcy.

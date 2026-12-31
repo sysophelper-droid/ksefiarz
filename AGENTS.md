@@ -52,6 +52,11 @@ KSEF_LIVE_TOKEN="$KSEF_LIVE_TOKEN" swift test --filter LiveSendTests
 unset KSEF_LIVE_TOKEN
 ```
 
+Gdy limit tokenów testowego NIP 9999999999 jest wyczerpany (26006),
+w poleceniu wysyłki można zastąpić `KSEF_LIVE_TOKEN="$KSEF_LIVE_TOKEN"`
+przez `KSEF_LIVE_XADES=1`. Oba testy użyją wtedy testowej pieczęci
+self-signed tworzonej w pamięci, bez wnioskowania o certyfikat KSeF.
+
 Test na żywo uwierzytelnienia certyfikatem (self-signed, tylko `test`;
 wykonuje też pełny wniosek o certyfikat KSeF):
 
