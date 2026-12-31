@@ -709,6 +709,15 @@ ten audyt:
   dotyczą operacji na tokenach. Skrypt testowy po XAdES wywołuje
   `POST /tokens/rev2` (domyślnie 90 dni) i czeka, aż
   `GET /tokens/rev2/{referenceNumber}` zwróci `status.code == "Active"`.
+- **Klucze publiczne MF** (API od 2.5.0). Dla danego `usage` wybieramy
+  certyfikat ważny teraz z najpóźniejszym `validFrom`. Kluczem szyfrujemy
+  token lub klucz AES. Do żądania trafia jego `publicKeyId` (różny od
+  `certificateId`) na poziomie głównym w `/auth/ksef-token`, a w obiekcie
+  `encryption` przy otwieraniu sesji online i batch. HTTP 400 z kodem
+  21470 w `exception.exceptionDetailList[].exceptionCode` lub `errors[].code`
+  powoduje ponowne pobranie listy i jedną próbę z innym ważnym kluczem.
+  Brak takiego klucza kończy operację. Ponowienie dotyczy tylko logowania
+  lub otwarcia sesji, przed przekazaniem dokumentów do KSeF.
 - Certyfikaty KSeF: enrollment WYMAGA auth podpisem XAdES (tokenem się nie
   da — błąd 25002); CSR musi zawierać DOKŁADNIE dane z GET
   `/certificates/enrollments/data` (25003). Typy: `Authentication` (typ 1,

@@ -154,7 +154,7 @@ struct KSeFErrorDescriptionTests {
         #expect(KSeFError.encryptionFailed("szczegóły").errorDescription
             == "Błąd kryptograficzny: szczegóły")
         #expect(KSeFError.noPublicKey.errorDescription
-            == "KSeF nie udostępnił certyfikatu klucza publicznego wymaganego do szyfrowania.")
+            == "KSeF nie udostępnił ważnego certyfikatu klucza publicznego do szyfrowania. Sprawdź datę i godzinę na komputerze.")
         #expect(KSeFError.authenticationFailed("odmowa").errorDescription
             == "Uwierzytelnienie w KSeF nie powiodło się: odmowa")
         #expect(KSeFError.authenticationTimeout.errorDescription

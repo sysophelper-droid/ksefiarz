@@ -78,7 +78,7 @@ enum AuthFixtures {
     )
     /// Certyfikat jest atrapą — testy podmieniają resolver klucza publicznego.
     static let certificates = Data(
-        #"[{"certificate":"RkFLRQ==","certificateId":"AQ==","publicKeyId":"AQ==","usage":["KsefTokenEncryption","SymmetricKeyEncryption"],"validFrom":"2026-01-01T00:00:00Z","validTo":"2030-01-01T00:00:00Z"}]"#.utf8
+        #"[{"certificate":"RkFLRQ==","certificateId":"AQ==","publicKeyId":"AQ==","usage":["KsefTokenEncryption","SymmetricKeyEncryption"],"validFrom":"2000-01-01T00:00:00Z","validTo":"2100-01-01T00:00:00Z"}]"#.utf8
     )
     static let authInit = Data(
         #"{"referenceNumber":"AUTH-REF-1","authenticationToken":{"token":"temp-jwt","validUntil":"2026-12-31T00:00:00Z"}}"#.utf8
@@ -162,6 +162,7 @@ struct KSeFServiceAuthTests {
             CapturedTokenAuthRequest.self,
             from: try #require(initRequest.httpBody)
         )
+        #expect(body.publicKeyId == "AQ==")
         #expect(body.challenge == "20260611-CR-TEST")
         #expect(body.contextIdentifier.type == "Nip")
         #expect(body.contextIdentifier.value == "1111111111")
@@ -297,7 +298,7 @@ struct KSeFServiceAuthTests {
         transport.routeOK("auth/challenge", data: AuthFixtures.challenge)
         transport.routeOK(
             "security/public-key-certificates",
-            data: Data(#"[{"certificate":"RkFLRQ==","certificateId":"AQ==","publicKeyId":"AQ==","usage":["SymmetricKeyEncryption"],"validFrom":"2026-01-01T00:00:00Z","validTo":"2030-01-01T00:00:00Z"}]"#.utf8)
+            data: Data(#"[{"certificate":"RkFLRQ==","certificateId":"AQ==","publicKeyId":"AQ==","usage":["SymmetricKeyEncryption"],"validFrom":"2000-01-01T00:00:00Z","validTo":"2100-01-01T00:00:00Z"}]"#.utf8)
         )
         let service = makeService(transport: transport, keys: keys)
 
@@ -521,6 +522,7 @@ struct KSeFServiceSendTests {
             CapturedOpenSessionRequest.self,
             from: try #require(openRequest.httpBody)
         )
+        #expect(openBody.encryption.publicKeyId == "AQ==")
         #expect(openBody.formCode.systemCode == "FA (3)")
         let encryptedKey = try #require(Data(base64Encoded: openBody.encryption.encryptedSymmetricKey))
         let aesKey = try #require(keys.decryptOAEPSHA256(encryptedKey))
@@ -680,6 +682,7 @@ private struct CapturedTokenAuthRequest: Decodable {
     let challenge: String
     let contextIdentifier: ContextIdentifier
     let encryptedToken: String
+    let publicKeyId: String
 }
 
 private struct CapturedOpenSessionRequest: Decodable {
@@ -690,6 +693,7 @@ private struct CapturedOpenSessionRequest: Decodable {
     }
     struct Encryption: Decodable {
         let encryptedSymmetricKey: String
+        let publicKeyId: String
         let initializationVector: String
     }
     let formCode: FormCode

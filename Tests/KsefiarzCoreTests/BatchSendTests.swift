@@ -586,6 +586,7 @@ private struct OpenBatchBody: Decodable {
     }
     struct Encryption: Decodable {
         let encryptedSymmetricKey: String
+        let publicKeyId: String
         let initializationVector: String
     }
     let formCode: FormCode
@@ -715,6 +716,7 @@ struct KSeFBatchServiceTests {
         #expect(body.formCode.systemCode == "FA (3)")
         #expect(body.formCode.schemaVersion == "1-0E")
         #expect(body.formCode.value == "FA")
+        #expect(body.encryption.publicKeyId == "AQ==")
         #expect(body.offlineMode == false)
         #expect(body.batchFile.fileParts.count == 1)
         #expect(body.batchFile.fileParts.first?.ordinalNumber == 1)

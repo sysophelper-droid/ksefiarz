@@ -113,7 +113,7 @@ struct OpenBatchSessionRequestDTO: Encodable {
     }
     let formCode: FormCodeDTO
     let batchFile: BatchFileInfo
-    let encryption: OpenOnlineSessionRequestDTO.EncryptionInfo
+    let encryption: EncryptionInfoDTO
     let offlineMode: Bool
 }
 
@@ -193,45 +193,37 @@ extension KSeFService {
         )
 
         // 3. Klucz symetryczny sesji + szyfrowanie części.
-        let publicKey = try await fetchEncryptionKey(usage: "SymmetricKeyEncryption")
         let aesKey = try KSeFCrypto.randomBytes(32)
         let iv = try KSeFCrypto.randomBytes(16)
-        let encryptedKey = try KSeFCrypto.rsaEncryptOAEPSHA256(aesKey, publicKey: publicKey)
         let encryptedParts = try package.parts.map {
             try KSeFCrypto.aesEncryptCBC($0, key: aesKey, iv: iv)
         }
 
         // 4. Otwarcie sesji wsadowej z deklaracją paczki i części.
         await notify(onPhase, .openingSession)
-        let openRequest = OpenBatchSessionRequestDTO(
-            formCode: FormCodeDTO(
-                systemCode: schema.systemCode,
-                schemaVersion: schema.schemaVersion,
-                value: schema.value
-            ),
-            batchFile: .init(
-                fileSize: package.zipData.count,
-                fileHash: package.zipHashBase64,
-                fileParts: encryptedParts.enumerated().map { index, part in
-                    .init(
-                        ordinalNumber: index + 1,
-                        fileSize: part.count,
-                        fileHash: KSeFCrypto.sha256Base64(part)
-                    )
-                }
-            ),
-            encryption: .init(
-                encryptedSymmetricKey: encryptedKey.base64EncodedString(),
-                initializationVector: iv.base64EncodedString()
-            ),
-            offlineMode: offlineMode
+        let batchFile = OpenBatchSessionRequestDTO.BatchFileInfo(
+            fileSize: package.zipData.count,
+            fileHash: package.zipHashBase64,
+            fileParts: encryptedParts.enumerated().map { index, part in
+                .init(
+                    ordinalNumber: index + 1,
+                    fileSize: part.count,
+                    fileHash: KSeFCrypto.sha256Base64(part)
+                )
+            }
         )
-        let openData = try await perform(
-            path: "sessions/batch",
-            method: "POST",
-            body: try JSONEncoder().encode(openRequest),
-            bearer: try requireAccessToken()
-        )
+        let openData = try await openSession(path: "sessions/batch", aesKey: aesKey, iv: iv) { encryption in
+            OpenBatchSessionRequestDTO(
+                formCode: FormCodeDTO(
+                    systemCode: schema.systemCode,
+                    schemaVersion: schema.schemaVersion,
+                    value: schema.value
+                ),
+                batchFile: batchFile,
+                encryption: encryption,
+                offlineMode: offlineMode
+            )
+        }
         let session: OpenBatchSessionResponseDTO = try decode(openData)
 
         // 5. Upload części pod adresy magazynu (łącznik: ordinalNumber).
