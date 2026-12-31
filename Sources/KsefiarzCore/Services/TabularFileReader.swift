@@ -144,14 +144,18 @@ private enum CSVParser {
         var row: [String] = []
         var field = ""
         var quoted = false
+        var wasQuoted = false
+        var ownExport = false
         var index = text.startIndex
 
         func finishField() {
-            row.append(field)
+            row.append(ownExport && wasQuoted ? CSVText.decoded(field) : field)
             field = ""
+            wasQuoted = false
         }
         func finishRow() {
             finishField()
+            if rows.isEmpty { ownExport = CSVText.exportHeaders.contains(row) }
             rows.append(row)
             row = []
         }
@@ -172,6 +176,7 @@ private enum CSVParser {
                 }
             } else if character == "\"", field.isEmpty {
                 quoted = true
+                wasQuoted = true
             } else if character == delimiter {
                 finishField()
             } else if character == "\n" {

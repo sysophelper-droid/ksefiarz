@@ -208,12 +208,12 @@ public enum KPiRCSVExporter {
         var output = [header]
         output += rows.filter { !$0.isExcluded }.enumerated().map { index, row in
             [
-                String(index + 1), date(row.eventDate), field(row.ksefNumber), field(row.documentNumber),
-                field(row.contractorTaxID), field(row.contractorName), field(row.contractorAddress),
-                field(row.description), amount(row.salesRevenue), amount(row.otherRevenue),
+                String(index + 1), date(row.eventDate), CSVText.field(row.ksefNumber), CSVText.field(row.documentNumber),
+                CSVText.field(row.contractorTaxID), CSVText.field(row.contractorName), CSVText.field(row.contractorAddress),
+                CSVText.field(row.description), amount(row.salesRevenue), amount(row.otherRevenue),
                 amount(row.totalRevenue), amount(row.goodsAndMaterials), amount(row.purchaseIncidentalCosts),
                 amount(row.wages), amount(row.otherExpenses), amount(row.totalExpenses), "",
-                amount(row.researchDevelopmentCost), field(row.notes),
+                amount(row.researchDevelopmentCost), CSVText.field(row.notes),
             ].joined(separator: ";")
         }
         return output.joined(separator: "\n") + "\n"
@@ -225,12 +225,5 @@ public enum KPiRCSVExporter {
 
     private static func amount(_ value: Double) -> String {
         abs(value) < 0.005 ? "" : String(format: "%.2f", value).replacingOccurrences(of: ".", with: ",")
-    }
-
-    private static func field(_ value: String) -> String {
-        if value.contains(";") || value.contains("\"") || value.contains("\n") || value.contains("\r") {
-            return "\"" + value.replacingOccurrences(of: "\"", with: "\"\"") + "\""
-        }
-        return value
     }
 }
