@@ -38,13 +38,13 @@ struct PaymentDemandEngineTests {
         // 100 zł, 73 dni, 10% rocznie → 100 × 0,10 × 73/365 = 2,00 zł.
         let due = FA2Format.dateFormatter.date(from: "2026-05-03")! // 73 dni przed 15.07
         let interest = PaymentDemandEngine.interest(
-            amount: 100, from: due, to: now, annualRatePercent: 10
+            amount: 100, from: due, to: now, mode: .manual(10)
         )
         #expect(PaymentDemandEngine.daysOverdue(dueDate: due, asOf: now) == 73)
         #expect(interest == 2.00)
         // Przed terminem — zero.
         #expect(PaymentDemandEngine.interest(
-            amount: 100, from: now.addingTimeInterval(86_400), to: now, annualRatePercent: 10
+            amount: 100, from: now.addingTimeInterval(86_400), to: now, mode: .manual(10)
         ) == 0)
     }
 
@@ -67,7 +67,7 @@ struct PaymentDemandEngineTests {
 
         let items = PaymentDemandEngine.items(
             for: [overdue, partiallyPaid, notDue, paid, hidden],
-            annualRatePercent: 10,
+            interestMode: .manual(10),
             asOf: now
         )
         #expect(items.map(\.invoiceNumber) == ["FV/1", "FV/2"])
@@ -105,7 +105,7 @@ struct PaymentDemandEngineTests {
         invoice.currency = " pln\n"
 
         let items = PaymentDemandEngine.items(
-            for: [invoice], annualRatePercent: 10, asOf: now
+            for: [invoice], interestMode: .manual(10), asOf: now
         )
 
         #expect(items.map(\.currency) == ["PLN"])
@@ -115,7 +115,7 @@ struct PaymentDemandEngineTests {
     func pdfGenerates() {
         let items = PaymentDemandEngine.items(
             for: [makeInvoice(number: "FV/1", due: "2026-06-30")],
-            annualRatePercent: 13,
+            interestMode: .statutory(.standard),
             asOf: now
         )
         let document = PaymentDemandDocument(
@@ -129,7 +129,7 @@ struct PaymentDemandEngineTests {
             buyerNIP: "1111111111",
             buyerAddress: "",
             items: items,
-            annualRatePercent: 13,
+            interestMode: .statutory(.standard),
             paymentDays: 7
         )
         let pdf = PaymentDemandPDFGenerator.pdfData(for: document)

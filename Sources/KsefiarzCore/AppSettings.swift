@@ -111,8 +111,9 @@ public enum AppSettingsKeys {
     public static let jpkFANrLokalu = "jpk.fa.nrLokalu"
     public static let jpkFAMiejscowosc = "jpk.fa.miejscowosc"
     public static let jpkFAKodPocztowy = "jpk.fa.kodPocztowy"
-    /// Wezwania do zapłaty: roczna stopa odsetek za opóźnienie (%) —
-    /// domyślnie odsetki ustawowe za opóźnienie w transakcjach handlowych.
+    /// Wezwania do zapłaty: WŁASNA roczna stopa odsetek (%), np. umowna.
+    /// Brak wartości = stawki ustawowe z `StatutoryInterestRates`; nie wolno
+    /// zapisywać tu wartości domyślnej, bo wyłączyłaby tryb automatyczny.
     public static let demandInterestRate = "demand.interestRate"
     /// Wezwania do zapłaty: termin zapłaty z wezwania (dni).
     public static let demandPaymentDays = "demand.paymentDays"
