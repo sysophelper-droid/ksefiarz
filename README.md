@@ -52,6 +52,7 @@ Sources/
     │   ├── WaproXMLExporter.swift # dokumenty do importu w WAPRO Kaper/Fakir
     │   ├── KPiREngine.swift       # KPiR 2026: klasyfikacja, sumy i CSV 1–19
     │   ├── RyczaltEngine.swift    # ryczałt 2026: stawki, przychód i CSV 1–17
+    │   ├── JPKEWPGenerator.swift  # roczny plik JPK_EWP(4) z ewidencji ryczałtu
     │   ├── JPKV7VATRRPolicy.swift # art. 116: kwalifikacja VAT RR po zapłacie/zwrocie
     │   ├── ContractorHistory.swift # salda i scoring płatniczy kontrahenta
     │   └── BulkImportEngine.swift  # mapowanie, walidacja i deduplikacja importu
@@ -463,6 +464,19 @@ Tests/KsefiarzCoreTests/          # Swift Testing — model, parser, usługa, kr
     — podobnie datę wpisu, datę uzyskania przychodu, kwotę i uwagi (kol. 17).
     Eksport CSV zawiera pełne kolumny 1–17, w tym numer KSeF i identyfikator
     kontrahenta, oraz wiersz sumy przychodów per stawka.
+  - **Eksport JPK_EWP (ryczałt)** — roczny plik ewidencji przychodów w strukturze
+    JPK_EWP(4), przycisk obok CSV w sekcji „Ewidencja przychodów”. Zawiera te same
+    wpisy, kwoty i kolejność co ewidencja za cały rok, a sumy zgadzają się co do
+    grosza. W arkuszu wybierasz rok, cel złożenia (pierwszy plik albo korekta)
+    i ewentualne rozpoczęcie lub zakończenie ewidencji w trakcie roku oraz
+    podajesz dane podatnika (osoba fizyczna: imię, nazwisko i data urodzenia;
+    spółka: pełna nazwa). Braki, które dałyby niepoprawny plik (np. zły kod
+    urzędu, brak kursu waluty, wpis spoza okresu), są wypisane i blokują zapis;
+    pozostałe uwagi są do sprawdzenia. Obowiązek dotyczy podatników JPK_V7M za
+    2026 r. (do 30.04.2027), a pozostałych, w tym rozliczających VAT kwartalnie
+    i zwolnionych, od ewidencji za 2027 r. Plik obejmuje tylko faktury
+    z aplikacji (bez kasy fiskalnej i sprzedaży bez faktur). Aplikacja niczego
+    nie wysyła, a plik przed wysłaniem powinna sprawdzić księgowość.
   - We wszystkich ewidencjach faktury ukryte nigdy nie wchodzą do zestawienia,
     a lokalna klasyfikacja podatkowa wchodzi do kopii zapasowej.
 - **Kalendarz i prognoza podatkowa** — Kokpit pokazuje cztery najbliższe

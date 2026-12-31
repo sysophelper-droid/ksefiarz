@@ -217,6 +217,10 @@ Sources/KsefiarzCore/
                ryczałtu per stawka, RyczaltCSVExporter 17 kolumn + wiersz
                sumy; enum TaxForm wybiera KPiR albo ryczałt — obie
                wykluczające, AppSettingsKeys.taxForm),
+               JPKEWPGenerator (roczny plik JPK_EWP(4) z wierszy
+               RyczaltEngine; lista problemów blokujących zapis i uwag;
+               słowniki i typy schemy w JPKEWPSchema — sekcja
+               „JPK_EWP(4)"),
                TaxCalendarEngine (najbliższe terminy ZUS/PIT/JPK/VAT z
                przesunięciem przez PolishBusinessCalendar; miesięczny lub
                kwartalny okres VAT i PIT; prognoza VAT oraz PIT dla
@@ -281,7 +285,8 @@ Sources/KsefiarzCore/
                KPiRView (tabela, edycja lokalnej klasyfikacji i CSV),
                RyczaltView (ewidencja przychodów: tabela ze stawką, podział
                przychodu/ryczałtu per stawka, edycja wpisu i CSV — pokazywana
-               zamiast KPiRView przy formie „ryczałt”),
+               zamiast KPiRView przy formie „ryczałt”; stąd otwierany
+               arkusz JPKEWPExportView z rocznym plikiem JPK_EWP),
                JPKExportView, JPKFAExportView i VATUEExportView (eksport
                ewidencji VAT i JPK_FA na żądanie z menu „Ewidencje” na
                listach faktur),
@@ -396,9 +401,60 @@ Scripts/build-app.sh                   # składanie bundla .app
   „szac.”). Ostrzeżenie o braku kursu waluty jak w KPiR. Ukryte i wykluczone
   (`isExcludedFromRyczalt`) pomijane; wykluczone można roboczo pokazać.
 - CSV (`RyczaltCSVExporter`) to pełny 17-kolumnowy eksport roboczy z wierszem
-  sumy przychodów per stawka — nie struktura JPK_EWP. Metadane ryczałtu objęte
+  sumy przychodów per stawka. Plik dla urzędu tworzy osobno `JPKEWPGenerator`
+  (sekcja „JPK_EWP(4)”). Metadane ryczałtu objęte
   `BackupService` od wersji 9. Od wersji 10 kopia obejmuje też ustawienia
   prognozy: metodę PIT dla KPiR oraz cykle rozliczeń PIT/ryczałtu i VAT.
+
+## JPK_EWP(4) — roczny plik ewidencji przychodów
+
+`JPKEWPGenerator` + `JPKEWPSchema` (Logic/), arkusz `JPKEWPExportView`.
+Źródła (sprawdzone 31.12.2026): `Schemat_JPK_EWP(4)_v1-0.xsd` i broszura MF
+z października 2025 ([gov.pl](https://www.gov.pl/web/kas/struktury-jpk-w-podatkach-dochodowych)),
+[pytania i odpowiedzi MF do JPK_PD](https://www.podatki.gov.pl/podatki-firmowe/jednolity-plik-kontrolny/jpk_pd/pytania-i-odpowiedzi-jpk_pd),
+rozporządzenie Dz.U. 2025 poz. 1294.
+
+- **Obowiązek**: art. 15 ust. 12 ustawy o ryczałcie; terminy z art. 66 ust. 1
+  ustawy z 29.10.2021 (Dz.U. 2023 poz. 1059). JPK_V7M: pierwszy plik za 2026 r.
+  do 30.04.2027; pozostali, w tym JPK_V7K i zwolnieni z VAT: za 2027 r. Liczy
+  się stan na dzień założenia ewidencji (pyt. 134). Wykaz środków trwałych jest
+  zwolniony za lata 2026–2028 (Dz.U. 2026 poz. 1697), sama ewidencja nie.
+- **Wiersze** pochodzą wprost z `RyczaltEngine.rows` za cały rok, więc selekcja,
+  kolejność i kwoty są takie jak w widoku i CSV. Suma jest liczona w groszach;
+  test porównuje ją z `RyczaltEngine.summary` i wierszem sumy CSV.
+- **Problemy a uwagi**: gdy `problems` nie jest puste, `xml == nil`, więc
+  niepoprawnego pliku nie da się zapisać. Blokują: dane podatnika, kod urzędu
+  spoza słownika, brak kursu waluty, brak numeru dowodu, przekroczone długości
+  (liczone w punktach kodowych, jak w XSD), wpis spoza okresu, pusta ewidencja.
+  Uwagi (`warnings`) nie blokują, bo dotyczą pól opcjonalnych albo danych
+  faktury z KSeF, której nie da się poprawić.
+- **Podmiot1**: pola osoby fizycznej (`NIP`, `ImiePierwsze`, `Nazwisko`,
+  `DataUrodzenia`) wymagają prefiksu `etd:`; pola spółki, `Email`
+  i `Kasowy_PIT` są w przestrzeni JPK_EWP. Klucze `jpk.ewp.*`, wspólne
+  `jpk.kodUrzedu` i `jpk.email`; poza kopią zapasową, jak pozostałe `jpk.*`.
+- **K_6/K_7** (pyt. 153): K_6 to kraj nadania identyfikatora, także `PL`,
+  a K_7 to numer jak na fakturze, dla VAT UE **razem z prefiksem kraju** —
+  inaczej niż w JPK_V7 i JPK_FA. Grecja: K_6 = `GR`, numer `EL…`. Kraj
+  rozpoznajemy po polskim NIP, prefiksie UE/GB/XI albo słowniku kontrahentów
+  (prefiks UE, potem symbol kraju); inaczej K_6 jest pomijane z uwagą.
+- **Okres**: pliku nie wolno dzielić na dowolne okresy (pyt. 118). DataOd/DataDo
+  inne niż granice roku służą rozpoczęciu lub zakończeniu ewidencji w trakcie
+  roku; XSD na to pozwala, ale MF nie opisuje tego przypadku wprost.
+- **Pusta ewidencja**: `EWPWiersz` jest w XSD opcjonalny, ale `LiczbaWierszy`
+  musi być większa od zera, więc roku bez przychodów nie da się wykazać.
+  Stanowiska MF nie znaleziono.
+- **Stawki**: słownik K_9 to dokładnie dziewięć wartości `RyczaltRate`;
+  stawki 2% (art. 12 ust. 1 pkt 8) schema nie zna.
+- **Ograniczenia**: jedna stawka na fakturę (MF przy kilku stawkach każe
+  powielić wiersz, pyt. 144), brak przychodów z kasy fiskalnej i bez faktur,
+  brak celu 0 („na żądanie”) i telefonu. Parser FA czyta tylko NIP nabywcy,
+  więc przy numerze VAT UE lub innym z KSeF pola K_6/K_7 będą puste.
+- **Walidacja XSD** (poza repo): w jednym katalogu umieść `ewp4.xsd` oraz
+  `StrukturyDanych_v10-0E.xsd`, `ElementarneTypyDanych_v10-0E.xsd`,
+  `KodyKrajow_v10-0E.xsd` i `KodyUrzedowSkarbowych_v8-0E.xsd` (adresy są
+  w `schemaLocation`), zamień `schemaLocation` na same nazwy plików i uruchom
+  `JPK_EWP_XSD=<katalog>/ewp4.xsd swift test --filter JPKEWP`. Test sprawdza
+  xmllintem pliki z generatora oraz zgodność słowników z XSD.
 
 ## Kalendarz i prognoza podatkowa
 

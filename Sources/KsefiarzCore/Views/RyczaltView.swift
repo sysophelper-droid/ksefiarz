@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 /// Ewidencja przychodów (ryczałt) wyprowadzana z faktur sprzedaży. Widok
 /// pokazuje przychód i szacowany ryczałt z podziałem na stawki, a eksport CSV
 /// zachowuje pełny 17-kolumnowy układ wzoru z 2026 r. (Dz.U. 2025 poz. 1294).
+/// Obok CSV jest roczny plik JPK_EWP(4) dla urzędu (`JPKEWPExportView`).
 public struct RyczaltView: View {
     @Query(sort: [SortDescriptor(\Invoice.issueDate)]) private var invoices: [Invoice]
 
@@ -15,6 +16,7 @@ public struct RyczaltView: View {
     @State private var month = Calendar.current.component(.month, from: .now)
     @State private var showExcluded = false
     @State private var selectedInvoiceID: UUID?
+    @State private var showingJPKExport = false
 
     public init() {}
 
@@ -128,7 +130,14 @@ public struct RyczaltView: View {
                     Label("Eksportuj CSV", systemImage: "square.and.arrow.down")
                 }
                 .disabled(rows.allSatisfy(\.isExcluded))
+                Button { showingJPKExport = true } label: {
+                    Label("Eksportuj JPK_EWP", systemImage: "doc.badge.arrow.up")
+                }
+                .help("Roczny plik ewidencji przychodów dla urzędu skarbowego")
             }
+        }
+        .sheet(isPresented: $showingJPKExport) {
+            JPKEWPExportView(year: year)
         }
     }
 
