@@ -960,3 +960,307 @@ struct KSeFBatchServiceTests {
         #expect(abs(parsed.timeIntervalSince(expected)) < 0.1)
     }
 }
+
+// MARK: - Pojedyncza faktura z załącznikiem, również offline
+
+@Suite("Załącznik FA(3) — wybór sesji i bezpieczne domykanie wysyłki")
+@MainActor
+struct AttachmentSendTests {
+    private let xml = """
+    <?xml version="1.0" encoding="UTF-8"?>
+    <fa:Faktura xmlns:fa="http://crd.gov.pl/wzor/2025/06/25/13775/">
+      <fa:Zalacznik><fa:BlokDanych>Zażółć &amp; Łódź</fa:BlokDanych></fa:Zalacznik>
+    </fa:Faktura>
+
+    """
+
+    private func local() -> Invoice {
+        let invoice = makeLocalSalesInvoice()
+        invoice.attachmentJSON = [
+            FA3AttachmentBlock(metadata: [.init(key: "Nazwa", value: "Zażółć")])
+        ].encodedJSON()
+        return invoice
+    }
+
+    private func offline() -> Invoice {
+        let invoice = makeLocalSalesInvoice()
+        invoice.rawXmlContent = xml
+        invoice.isOfflineMode = true
+        invoice.offlineHashBase64 = KSeFCrypto.sha256Base64(Data(xml.utf8))
+        invoice.ksefSubmissionStatus = .offlinePending
+        invoice.ksefEnvironmentRaw = "test"
+        return invoice
+    }
+
+    private func service(_ transport: MockTransport, _ keys: TestRSAKeyPair) -> KSeFService {
+        transport.routeOK("auth/challenge", data: AuthFixtures.challenge)
+        transport.routeOK("security/public-key-certificates", data: AuthFixtures.certificates)
+        transport.routeOK("auth/ksef-token", data: AuthFixtures.authInit)
+        transport.routeOK("auth/rev2/AUTH-REF-1", data: AuthFixtures.authOK)
+        transport.routeOK("auth/token/redeem", data: AuthFixtures.tokens)
+        let service = KSeFService(
+            environment: .test, nip: "5260250274", authToken: "test", transport: transport,
+            publicKeyResolver: { _ in keys.publicKey }
+        )
+        service.maxPollAttempts = 1
+        service.pollInterval = 0
+        return service
+    }
+
+    private func batchRoutes(
+        _ transport: MockTransport,
+        statusCode: Int = 200,
+        loseCloseResponse: Bool = false,
+        outcomes: @escaping () -> Data
+    ) {
+        transport.route("sessions/batch/SB-1/close") { _ in
+            if loseCloseResponse { throw URLError(.networkConnectionLost) }
+            return (204, Data())
+        }
+        transport.routeOK("sessions/batch", data: Data("""
+        {"referenceNumber":"SB-1","partUploadRequests":[
+          {"ordinalNumber":1,"method":"PUT","url":"https://storage.example.test/upload/1"}]}
+        """.utf8))
+        transport.routeOK("upload/1", data: Data())
+        transport.route("sessions/SB-1/invoices") { _ in (200, outcomes()) }
+        transport.routeOK("sessions/SB-1", data: Data("""
+        {"status":{"code":\(statusCode),"description":"Stan paczki"},"invoiceCount":1}
+        """.utf8))
+    }
+
+    private nonisolated static func accepted(hash: String) -> Data {
+        Data("""
+        {"invoices":[{"referenceNumber":"REF-1","invoiceHash":"\(hash)",
+         "ksefNumber":"5260250274-20260701-ABCDEF-ABCDEF-AB","status":{"code":200,"description":"OK"}}]}
+        """.utf8)
+    }
+
+    /// Sprawdzamy też bajty w zaszyfrowanej paczce, a nie tylko stan modelu.
+    private func checkPackage(
+        _ transport: MockTransport, keys: TestRSAKeyPair, xml: Data, offlineMode: Bool
+    ) throws {
+        #expect(transport.request(matching: "sessions/online") == nil)
+        #expect(transport.requests.filter { $0.url?.path.hasSuffix("/sessions/batch") == true }.count == 1)
+        #expect(transport.requests.filter { $0.url?.path.hasSuffix("/close") == true }.count == 1)
+        let open = try #require(transport.request(matching: "sessions/batch")?.httpBody)
+        let body = try JSONDecoder().decode(OpenBatchBody.self, from: open)
+        #expect(body.offlineMode == offlineMode)
+        #expect(body.formCode.systemCode == "FA (3)")
+        let encryptedKey = try #require(Data(base64Encoded: body.encryption.encryptedSymmetricKey))
+        let key = try #require(keys.decryptOAEPSHA256(encryptedKey))
+        let iv = try #require(Data(base64Encoded: body.encryption.initializationVector))
+        let part = try #require(transport.request(matching: "upload/1")?.httpBody)
+        let zip = try KSeFCrypto.aesDecryptCBC(part, key: key, iv: iv)
+        #expect(KSeFCrypto.sha256Base64(zip) == body.batchFile.fileHash)
+        #expect(zip.range(of: xml) != nil)
+    }
+
+    @Test("Sesja interaktywna odmawia wysłania szkicu i XML z załącznikiem jeszcze przed logowaniem")
+    func blokadaInteraktywna() async throws {
+        let transport = MockTransport()
+        let service = service(transport, TestRSAKeyPair())
+        let draft = InvoiceDraft(from: local())
+        await #expect(throws: KSeFError.attachmentRequiresBatch) { try await service.sendInvoice(draft) }
+        for offlineMode in [false, true] {
+            await #expect(throws: KSeFError.attachmentRequiresBatch) {
+                try await service.sendInvoiceXML(Data(xml.utf8), offlineMode: offlineMode)
+            }
+        }
+        #expect(transport.requests.isEmpty)
+        let comment = Data("<Faktura><!-- <Zalacznik/> --><Fa>&lt;Zalacznik&gt;</Fa></Faktura>".utf8)
+        #expect(try !FA3AttachmentBlock.isPresent(in: comment))
+    }
+
+    @Test("Formularz i szczegóły kierują jedną fakturę do ZIP i przypisują wynik według skrótu",
+          arguments: [false, true])
+    func wysylkaPojedyncza(nowa: Bool) async throws {
+        let invoice = local()
+        let draft = InvoiceDraft(from: invoice)
+        let transport = MockTransport()
+        let keys = TestRSAKeyPair()
+        let service = service(transport, keys)
+        var submitted = Data()
+        batchRoutes(transport) { Self.accepted(hash: KSeFCrypto.sha256Base64(submitted)) }
+        let sent = try await InvoiceSendEngine.send(draft, existing: nowa ? nil : invoice, using: service) { xml in
+            submitted = Data(xml.utf8)
+            return invoice
+        }
+        #expect(sent === invoice)
+        #expect(invoice.ksefId == "5260250274-20260701-ABCDEF-ABCDEF-AB")
+        #expect(invoice.ksefInvoiceReference == "REF-1")
+        #expect(invoice.ksefSubmissionStatus == .accepted)
+        #expect(invoice.ksefEnvironmentRaw == "test")
+        #expect(invoice.rawXmlContent?.contains("<Zalacznik>") == true)
+        #expect(submitted == Data((invoice.rawXmlContent ?? "").utf8))
+        try checkPackage(transport, keys: keys, xml: submitted, offlineMode: false)
+    }
+
+    @Test("Zwykła faktura pozostaje w sesji interaktywnej i otrzymuje referencję od razu")
+    func bezZalacznika() async throws {
+        let invoice = makeLocalSalesInvoice()
+        let transport = MockTransport()
+        let service = service(transport, TestRSAKeyPair())
+        transport.routeOK("sessions/online/S1/invoices", data: Data(#"{"referenceNumber":"REF"}"#.utf8))
+        transport.routeOK("sessions/online/S1/close", data: Data())
+        transport.routeOK("sessions/online", data: Data(#"{"referenceNumber":"S1"}"#.utf8))
+        transport.routeOK("sessions/S1/invoices/REF", data: Data(#"{"status":{"code":150,"description":"W toku"}}"#.utf8))
+        _ = try await InvoiceSendEngine.send(InvoiceDraft(from: invoice), existing: invoice, using: service) { _ in
+            invoice
+        }
+        #expect(invoice.ksefSubmissionStatus == .processing)
+        #expect(invoice.ksefInvoiceReference == "REF")
+        #expect(invoice.ksefSessionReference == "S1")
+        #expect(transport.request(matching: "sessions/batch") == nil)
+    }
+
+    @Test("Usługa nie zamyka sesji po błędzie zapisu numeru, a błąd uploadu nie tworzy faktury")
+    func bladPrzedZamknieciem() async throws {
+        let transport = MockTransport()
+        let service = service(transport, TestRSAKeyPair())
+        batchRoutes(transport) { Data() }
+        await #expect(throws: KSeFError.invalidResponse) {
+            try await service.sendInvoicesBatch(
+                files: [.init(fileName: "FV.xml", content: Data(xml.utf8))], schema: .fa3,
+                beforeClose: { reference in
+                    #expect(reference == "SB-1")
+                    throw KSeFError.invalidResponse
+                }
+            )
+        }
+        #expect(transport.request(matching: "upload/1") != nil)
+        #expect(transport.request(matching: "/close") == nil)
+
+        let failed = MockTransport()
+        failed.route("upload/1") { _ in throw URLError(.notConnectedToInternet) }
+        batchRoutes(failed) { Data() }
+        let offlineService = self.service(failed, TestRSAKeyPair())
+        let invoice = local()
+        await #expect(throws: URLError.self) {
+            try await InvoiceSendEngine.send(InvoiceDraft(from: invoice), existing: invoice, using: offlineService) { _ in
+                Issue.record("Zapis dokumentu przed zakończeniem uploadu")
+                return invoice
+            }
+        }
+        #expect(invoice.isLocalOnly)
+        #expect(!InvoiceSendEngine.isSending(invoice))
+        #expect(failed.request(matching: "/close") == nil)
+    }
+
+    @Test("Paczka z listy stosuje tę samą ochronę, a tymczasowy wynik nie kończy korelacji")
+    func sesjaZListy() async throws {
+        let invoice = local()
+        let group = try #require(BatchSendEngine.plan(for: [invoice]).groups.first)
+        let hash = try #require(group.candidates.first?.hashBase64)
+        let transport = MockTransport()
+        let service = service(transport, TestRSAKeyPair())
+        batchRoutes(transport) {
+            Data("""
+            {"invoices":[{"referenceNumber":"REF","invoiceHash":"\(hash)",
+             "status":{"code":150,"description":"W toku"}}]}
+            """.utf8)
+        }
+        let (_, summary) = try await BatchSendEngine.send(group: group, environmentRaw: "test", using: service)
+        #expect(summary.processing == 1)
+        #expect(invoice.ksefSubmissionStatus == .processing)
+        #expect(invoice.ksefSessionReference == "SB-1")
+        #expect(invoice.ksefInvoiceReference == nil)
+        #expect(storedHash(of: invoice) == hash)
+        #expect(BatchSendEngine.pendingReconciliation(in: [invoice], environmentRaw: "test").count == 1)
+    }
+
+    @Test("Niepewne zamknięcie i obcy skrót pozostawiają trwałą sesję bez referencji i bez ponowienia")
+    func niepewnyWynik() async throws {
+        let container = try ModelContainer(
+            for: Invoice.self, configurations: ModelConfiguration(isStoredInMemoryOnly: true)
+        )
+        let context = ModelContext(container)
+        let invoice = local()
+        context.insert(invoice)
+        let draft = InvoiceDraft(from: invoice)
+        let transport = MockTransport()
+        let service = service(transport, TestRSAKeyPair())
+        let stalePlan = try #require(BatchSendEngine.plan(for: [invoice]).groups.first)
+        batchRoutes(transport, loseCloseResponse: true) { Self.accepted(hash: "OBCY") }
+        _ = try await InvoiceSendEngine.send(draft, existing: invoice, using: service) { _ in invoice }
+        #expect(invoice.ksefSubmissionStatus == .processing)
+        #expect(invoice.ksefInvoiceReference == nil)
+        #expect(invoice.ksefId == nil)
+        #expect(!invoice.isLocalOnly)
+        let reopened = ModelContext(container)
+        let restored = try #require(try reopened.fetch(FetchDescriptor<Invoice>()).first)
+        #expect(restored.ksefSessionReference == "SB-1")
+        #expect(restored.ksefSubmissionStatus == .processing)
+        #expect(restored.rawXmlContent == invoice.rawXmlContent)
+        let count = transport.requests.count
+        await #expect(throws: KSeFError.invoiceAlreadySubmitted) {
+            try await InvoiceSendEngine.send(draft, existing: invoice, using: service) { _ in invoice }
+        }
+        await #expect(throws: KSeFError.invoiceAlreadySubmitted) {
+            try await BatchSendEngine.send(group: stalePlan, environmentRaw: "test", using: service)
+        }
+        #expect(transport.requests.count == count)
+
+        let hash = storedHash(of: invoice)
+        let next = MockTransport()
+        batchRoutes(next) { Self.accepted(hash: hash) }
+        let completed = await BatchSendEngine.reconcilePending(
+            [invoice], environmentRaw: "test", using: self.service(next, TestRSAKeyPair())
+        )
+        #expect(completed.accepted == 1)
+        #expect(invoice.ksefInvoiceReference == "REF-1")
+        #expect(next.request(matching: "sessions/batch") == nil)
+    }
+
+    @Test("Offline z załącznikiem wysyła oryginalny XML w osobnej sesji i nie ponawia niepewnej wysyłki")
+    func doslanieOffline() async throws {
+        let invoice = offline()
+        let transport = MockTransport()
+        let keys = TestRSAKeyPair()
+        let service = service(transport, keys)
+        batchRoutes(transport, loseCloseResponse: true) { Data(#"{"invoices":[]}"#.utf8) }
+        let summary = await OfflineQueueEngine.sendPending([invoice], environmentRaw: "test", using: service)
+        #expect(summary.sent == 1)
+        #expect(summary.failures == 0)
+        #expect(invoice.ksefSubmissionStatus == .processing)
+        #expect(invoice.ksefSessionReference == "SB-1")
+        #expect(invoice.ksefInvoiceReference == nil)
+        #expect(invoice.rawXmlContent == xml)
+        #expect(invoice.offlineHashBase64 == storedHash(of: invoice))
+        #expect(OfflineQueueEngine.pending(in: [invoice], environmentRaw: "test").isEmpty)
+        #expect(BatchSendEngine.pendingReconciliation(in: [invoice], environmentRaw: "test").count == 1)
+        _ = await OfflineQueueEngine.sendPending([invoice], environmentRaw: "test", using: service)
+        try checkPackage(transport, keys: keys, xml: Data(xml.utf8), offlineMode: true)
+    }
+
+    @Test("Po pewnym błędzie paczki faktura offline wraca wyłącznie do kolejki z tym samym skrótem")
+    func bladPaczkiOffline() async throws {
+        let invoice = offline()
+        let transport = MockTransport()
+        let service = service(transport, TestRSAKeyPair())
+        batchRoutes(transport, statusCode: 435) { Data(#"{"invoices":[]}"#.utf8) }
+        let summary = await OfflineQueueEngine.sendPending([invoice], environmentRaw: "test", using: service)
+        #expect(summary.failures == 1)
+        #expect(invoice.ksefSubmissionStatus == .offlinePending)
+        #expect(!invoice.isLocalOnly)
+        #expect(invoice.ksefSessionReference == nil)
+        #expect(invoice.rawXmlContent == xml)
+        #expect(invoice.offlineHashBase64 == storedHash(of: invoice))
+    }
+
+    @Test("Zmiana zapisanych bajtów lub trwająca wysyłka blokuje drugie dosłanie przed połączeniem")
+    func blokadaDoslania() async throws {
+        let invoice = offline()
+        let transport = MockTransport()
+        let service = service(transport, TestRSAKeyPair())
+        _ = try await InvoiceSendEngine.withReservation([invoice]) {
+            await #expect(throws: KSeFError.invoiceAlreadySubmitted) {
+                try await OfflineQueueEngine.send(invoice, using: service)
+            }
+        }
+        invoice.rawXmlContent = xml + " "
+        await #expect(throws: KSeFError.offlineHashMismatch) {
+            try await OfflineQueueEngine.send(invoice, using: service)
+        }
+        #expect(transport.requests.isEmpty)
+    }
+}

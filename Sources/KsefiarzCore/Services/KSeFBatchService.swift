@@ -80,6 +80,7 @@ public protocol KSeFBatchSending: AnyObject {
         files: [KSeFBatchFile],
         schema: KSeFInvoiceSchema,
         offlineMode: Bool,
+        beforeClose: (@MainActor (String) throws -> Void)?,
         onPhase: (@MainActor (KSeFBatchPhase) -> Void)?
     ) async throws -> KSeFBatchSendResult
 }
@@ -176,10 +177,13 @@ extension KSeFService {
     /// Pełny przebieg wysyłki wsadowej. Wszystkie dokumenty muszą należeć
     /// do JEDNEJ schemy (formCode sesji) — mieszanie FA(3) i FA_RR(1)
     /// wymaga osobnych sesji.
+    /// Po uploadzie, przed zleceniem przetwarzania, wywołujący może trwale
+    /// zapisać numer sesji. Błąd zapisu powstrzymuje wysłanie POST /close.
     public func sendInvoicesBatch(
         files: [KSeFBatchFile],
         schema: KSeFInvoiceSchema,
         offlineMode: Bool = false,
+        beforeClose: (@MainActor (String) throws -> Void)? = nil,
         onPhase: (@MainActor (KSeFBatchPhase) -> Void)? = nil
     ) async throws -> KSeFBatchSendResult {
         guard !files.isEmpty else { throw KSeFError.invalidResponse }
@@ -225,6 +229,7 @@ extension KSeFService {
             )
         }
         let session: OpenBatchSessionResponseDTO = try decode(openData)
+        guard !session.referenceNumber.isEmpty else { throw KSeFError.invalidResponse }
 
         // 5. Upload części pod adresy magazynu (łącznik: ordinalNumber).
         let uploads = session.partUploadRequests.sorted { $0.ordinalNumber < $1.ordinalNumber }
@@ -240,6 +245,7 @@ extension KSeFService {
         }
 
         // 6. Zamknięcie sesji — start przetwarzania i generowania UPO.
+        try await beforeClose?(session.referenceNumber)
         await notify(onPhase, .closingSession)
         var closeWasConfirmed = true
         do {

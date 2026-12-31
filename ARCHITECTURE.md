@@ -129,6 +129,8 @@ Sources/KsefiarzCore/
                scalanie zakupu przez InvoiceSyncEngine),
                KSeFBatchPackage (czysta paczka ZIP sesji wsadowej: budowa
                archiwum, podział binarny na części ≤100 MB, limity),
+               InvoiceSendEngine (wybór sesji dla pojedynczej faktury
+               i blokada równoległej wysyłki tego samego dokumentu),
                BatchSendEngine (wysyłka wsadowa: kwalifikacja lokalnych
                dokumentów, plan per schema FA(3)/FA_RR(1), oznaczanie
                wysłanych, korelacja wyników po skrócie SHA-256, domykanie
@@ -800,11 +802,12 @@ ten audyt:
   terminem i datą zapłaty oraz niezapłacone faktury już po terminie. Progi:
   co najmniej 90% — bardzo dobra, 75% — dobra, 50% — wymaga uwagi, niżej —
   słaba; bez próby widok jawnie pokazuje brak danych.
-- Tryby offline: zwykła sesja interaktywna z `offlineMode: true` w żądaniu
-  wysyłki (WSPÓLNA flaga dla wszystkich trybów — API nie rozróżnia);
-  dosyłany XML musi być BAJT W BAJT tym, z którego policzono skrót
-  do kodów QR (stąd `Invoice.offlineHashBase64` + wysyłka `rawXmlContent`
-  przez `sendInvoiceXML`, nigdy ponowna generacja). Terminy dosłania
+- Tryby offline używają `offlineMode: true` w żądaniu wysyłki interaktywnej
+  lub przy otwarciu osobnej sesji wsadowej dla faktury z załącznikiem.
+  Dosyłany XML musi być BAJT W BAJT tym, z którego policzono skrót
+  do kodów QR. Kolejka sprawdza zapisany `Invoice.offlineHashBase64`, jeśli
+  jest dostępny, i przekazuje bajty `rawXmlContent` bez regeneracji.
+  Terminy dosłania
   (`Invoice.OfflineReason`, tabela w docs CIRFMF tryby-offline.md):
   offline24 (art. 106nda) — następny dzień roboczy po dacie wystawienia;
   niedostępność (art. 106nh) — następny dzień roboczy po jej zakończeniu;
@@ -835,8 +838,15 @@ ten audyt:
   KOD II `/certificate/Nip/{ctx}/{NIP}/{seryjny HEX}/{skrót}/{podpis}` —
   podpisywana ścieżka bez `https://` i bez podpisu; RSA = RSASSA-PSS
   (SHA-256, sól 32 B), EC = ECDSA P1363 (R‖S).
-- Wysyłka: sesja interaktywna z obowiązkowym szyfrowaniem — AES-256-CBC (PKCS7),
-  klucz AES zaszyfrowany RSA-OAEP (usage `SymmetricKeyEncryption`), skróty SHA-256.
+- Obie sesje wysyłki wymagają AES-256-CBC (PKCS7), klucza AES zaszyfrowanego
+  RSA-OAEP (usage `SymmetricKeyEncryption`) i skrótów SHA-256.
+- **Załącznik FA(3)**. Według CIRFMF `faktury/weryfikacja-faktury.md`
+  wymaga zgłoszenia w e-Urzędzie Skarbowym i sesji wsadowej. Wyjątkiem
+  jest korekta techniczna offline z `hashOfCorrectedInvoice`, której
+  aplikacja nie wystawia. Zwykła korekta i samo `offlineMode` nie spełniają
+  tego warunku. `InvoiceSendEngine` kieruje szkic z załącznikiem z formularza
+  i szczegółów do `BatchSendEngine.sendSingle`. Interaktywne `sendInvoice`
+  oraz `sendInvoiceXML` odmawiają takiego dokumentu przed uwierzytelnieniem.
 - **Limity**: 8 żądań/s oraz **16 pobrań dokumentów faktur/min**. `perform()`
   ponawia 429 z wykładniczym backoffem; synchronizacja przekazuje
   `skipDocumentsFor:` (numery KSeF z kompletem danych lokalnie), żeby nie
@@ -929,7 +939,8 @@ klient referencyjny CIRFMF/ksef-client-csharp) i potwierdzone e2e na
   × 20 min na każdą część.
 - **Korelacja wyników po `invoiceHash`** (zalecenie ksef-docs): sesja NIE
   zwraca referencji per faktura przy wysyłce — dopiero wyniki po przetworzeniu
-  (`invoiceHash` = SHA-256 oryginalnego XML). Aplikacja zapisuje wysłany XML
+  (`invoiceHash` = SHA-256 oryginalnego XML). Po wysłaniu części, jeszcze
+  przed `POST /close`, aplikacja utrwala w SwiftData wysłany XML
   w `rawXmlContent` i stan „w toku" z numerem sesji, ale BEZ
   `ksefInvoiceReference` — po tym stanie `BatchSendEngine.pendingReconciliation`
   rozpoznaje dokumenty wsadowe do domknięcia (wysyłka interaktywna zawsze ma
@@ -940,7 +951,8 @@ klient referencyjny CIRFMF/ksef-client-csharp) i potwierdzone e2e na
   przetworzona i pełna lista wyników go nie zawiera. Kompletność listy przy
   statusie 200 jest potwierdzana licznikami sesji (`successfulInvoiceCount +
   failedInvoiceCount`, awaryjnie `invoiceCount`). Lista pusta, częściowa,
-  wadliwa lub bez liczników zostawia dokument „w toku" — cofnięcie dokumentu,
+  wadliwa, z obcym skrótem lub bez liczników zostawia niedopasowany
+  dokument „w toku" — cofnięcie dokumentu,
   który KSeF przyjął, groziłoby duplikatem przy ponownej wysyłce. Stronicowanie
   odrzuca powtórzony token i nie zwraca częściowych wyników po wyczerpaniu
   bezpiecznego limitu stron.
@@ -953,9 +965,11 @@ klient referencyjny CIRFMF/ksef-client-csharp) i potwierdzone e2e na
   (`/sessions/{ref}/invoices/ksef/{nr}/upo`, `/sessions/{ref}/invoices/{refFaktury}`)
   działają dla sesji wsadowej tak samo jak interaktywnej; po korelacji
   dokumenty przechodzą na istniejącą ścieżkę `InvoiceSubmissionStatusEngine`.
-- **Kolejka offline poza paczką** — dosłania offline mają własną ścieżkę
-  (`OfflineQueueEngine`, bajt w bajt); `offlineMode` sesji wsadowej jest
-  flagą całej paczki, więc świadomie nie mieszamy trybów.
+- **Kolejka offline**. `OfflineQueueEngine` rozpoznaje element `Zalacznik`
+  po nazwie lokalnej w źródłowym XML, niezależnie od `attachmentJSON`.
+  `offlineMode` jest flagą całej paczki, dlatego taki dokument idzie
+  samodzielnie, poza zbiorczą wysyłką z listy. Po potwierdzonym błędzie
+  paczki wraca do `offlinePending` z niezmienionym skrótem i XML.
 - Znaczniki czasu KSeF miewają 7 cyfr ułamka sekundy
   (`2025-09-18T12:24:16.0154302+00:00`) — systemowy `ISO8601DateFormatter`
   tego nie parsuje; `KSeFService.parseKSeFTimestamp` przycina ułamek do 3 cyfr.

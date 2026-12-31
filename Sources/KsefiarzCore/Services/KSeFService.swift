@@ -45,6 +45,9 @@ public enum KSeFError: LocalizedError, Equatable {
     case authenticationFailed(String)
     case authenticationTimeout
     case invoiceRejected(String)
+    case attachmentRequiresBatch
+    case invoiceAlreadySubmitted
+    case offlineHashMismatch
     case certificateEnrollmentFailed(String)
     case permissionOperationFailed(String)
     case batchPackageFailed(String)
@@ -76,6 +79,12 @@ public enum KSeFError: LocalizedError, Equatable {
             return "Przekroczono czas oczekiwania na uwierzytelnienie w KSeF."
         case .invoiceRejected(let details):
             return "KSeF odrzucił fakturę: \(details)"
+        case .attachmentRequiresBatch:
+            return "Fakturę z załącznikiem trzeba wysłać do KSeF w sesji wsadowej."
+        case .invoiceAlreadySubmitted:
+            return "Wysyłka tej faktury już trwa lub została zakończona. Sprawdź jej status w KSeF."
+        case .offlineHashMismatch:
+            return "Zapisany XML nie zgadza się ze skrótem z faktury offline. Wysyłka została wstrzymana."
         case .certificateEnrollmentFailed(let details):
             return "Wniosek o certyfikat KSeF nie powiódł się: \(details)"
         case .permissionOperationFailed(let details):
@@ -313,8 +322,8 @@ public struct KSeFInvoiceProcessingResult: Equatable, Sendable {
 /// 4. `GET /auth/rev2/{referenceNumber}` — odpytywanie o status do kodu 200,
 /// 5. `POST /auth/token/redeem` — wymiana na właściwy `accessToken` (JWT).
 ///
-/// Wysyłka faktur odbywa się w sesji interaktywnej z obowiązkowym szyfrowaniem
-/// AES-256-CBC (klucz symetryczny zaszyfrowany kluczem publicznym MF).
+/// Sesje interaktywne i wsadowe wymagają szyfrowania AES-256-CBC.
+/// Faktury z załącznikiem obsługuje sesja wsadowa.
 public final class KSeFService {
 
     /// Resolver klucza publicznego z certyfikatu DER — podmieniany w testach,
@@ -676,6 +685,7 @@ public final class KSeFService {
     /// lub numer referencyjny przesyłki, jeśli numer nie został jeszcze nadany.
     public func sendInvoice(_ draft: InvoiceDraft) async throws -> KSeFSendResult {
         // Walidacja przed jakąkolwiek komunikacją sieciową.
+        guard draft.attachments.isEmpty else { throw KSeFError.attachmentRequiresBatch }
         let errors = InvoiceValidator.validate(draft)
         guard errors.isEmpty else {
             throw KSeFError.validationFailed(errors)
@@ -688,6 +698,11 @@ public final class KSeFService {
     /// dosyłania dokumentów offline24: wysłane bajty muszą być identyczne
     /// z tymi, z których policzono skrót do kodów QR na wydruku.
     public func sendInvoiceXML(_ xmlData: Data, offlineMode: Bool) async throws -> KSeFSendResult {
+        // Samo offlineMode nie oznacza korekty technicznej. Ta operacja
+        // nie przesyła hashOfCorrectedInvoice, więc nie podlega wyjątkowi MF.
+        guard try !FA3AttachmentBlock.isPresent(in: xmlData) else {
+            throw KSeFError.attachmentRequiresBatch
+        }
         try await ensureAuthenticated()
         let xml = String(decoding: xmlData, as: UTF8.self)
 

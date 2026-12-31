@@ -665,6 +665,7 @@ public struct InvoiceDetailView: View {
     /// Wysyła lokalnie zapisaną fakturę do KSeF i zapisuje nadane numery.
     @MainActor
     private func sendToKSeF() async {
+        guard !isSendingToKSeF else { return }
         guard !myNIP.isEmpty, !ksefToken.isEmpty || KSeFCertificateStore.shared.authenticationCertificate != nil else {
             errorMessage = KSeFError.missingCredentials.localizedDescription
             return
@@ -675,22 +676,14 @@ public struct InvoiceDetailView: View {
         let environment = KSeFEnvironment(rawValue: environmentRaw) ?? .test
         let service = KSeFService(environment: environment, nip: myNIP, authToken: ksefToken, certificate: KSeFCertificateStore.shared.authenticationCertificate)
         do {
-            let result = try await service.sendInvoice(InvoiceDraft(from: invoice))
-            invoice.ksefId = result.ksefNumber
-            invoice.ksefSessionReference = result.sessionReferenceNumber
-            invoice.ksefInvoiceReference = result.invoiceReferenceNumber
-            invoice.ksefSubmissionStatus = result.processingResult.status
-            invoice.ksefStatusCode = result.processingResult.statusCode
-            invoice.ksefStatusDescription = result.processingResult.description
-            invoice.ksefLastCheckedAt = .now
-            invoice.ksefAcceptedAt = result.processingResult.acquisitionDate
-            invoice.ksefEnvironmentRaw = environment.rawValue
-            invoice.rawXmlContent = result.xml
+            _ = try await InvoiceSendEngine.send(InvoiceDraft(from: invoice), existing: invoice, using: service) { _ in
+                invoice
+            }
             // Jawny zapis — numery z KSeF muszą natychmiast trafić na dysk
             // (bez nich nie pobierzemy UPO), a listy odświeżają się
             // dopiero przy zapisie kontekstu.
             try? modelContext.save()
-            if result.ksefNumber != nil {
+            if invoice.ksefId != nil {
                 _ = try? await InvoiceSubmissionStatusEngine.refresh(invoice, using: service)
                 try? modelContext.save()
             }
@@ -957,6 +950,7 @@ public struct InvoiceDetailView: View {
     /// (jego skrót widnieje w kodach QR na przekazanym egzemplarzu).
     @MainActor
     private func sendOfflineNow() async {
+        guard !isSendingToKSeF else { return }
         guard !myNIP.isEmpty, !ksefToken.isEmpty || KSeFCertificateStore.shared.authenticationCertificate != nil else {
             errorMessage = KSeFError.missingCredentials.localizedDescription
             return
@@ -967,7 +961,8 @@ public struct InvoiceDetailView: View {
         let environment = KSeFEnvironment(rawValue: environmentRaw) ?? .test
         let service = KSeFService(environment: environment, nip: myNIP, authToken: ksefToken, certificate: KSeFCertificateStore.shared.authenticationCertificate)
         do {
-            _ = try await OfflineQueueEngine.send(invoice, using: service)
+            try ensureMatchingEnvironment()
+            _ = try await OfflineQueueEngine.send(invoice, using: service, environmentRaw: environment.rawValue)
             try? modelContext.save()
             if invoice.ksefId != nil {
                 _ = try? await InvoiceSubmissionStatusEngine.refresh(invoice, using: service)

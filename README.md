@@ -79,7 +79,9 @@ Tests/KsefiarzCoreTests/          # Swift Testing — model, parser, usługa, kr
 - **Integracja z KSeF 2.0** — pełny, produkcyjny przepływ API v2
   (`api-test`/`api-demo`/`api.ksef.mf.gov.pl`): uwierzytelnienie certyfikatem
   lub tokenem, pobieranie faktur zakupowych (metadane + oryginalny XML),
-  wystawianie faktur w sesji interaktywnej z obowiązkowym szyfrowaniem AES-256-CBC.
+  wystawianie faktur w sesji interaktywnej lub wsadowej z szyfrowaniem
+  AES-256-CBC. Aplikacja dobiera aktualny klucz publiczny MF i odświeża
+  listę kluczy, gdy KSeF odrzuci wybrany klucz.
 - **Anonimowe pobranie pojedynczej faktury** — na liście zakupów pod „+”
   znajduje się akcja „Pobierz po numerze KSeF…”. Pozwala wciągnąć fakturę,
   która nie pojawiła się w zwykłej synchronizacji, po podaniu numeru KSeF,
@@ -362,6 +364,10 @@ Tests/KsefiarzCoreTests/          # Swift Testing — model, parser, usługa, kr
   bloki danych z nagłówkiem, parami metadanych (wymagana min. jedna — XSD),
   akapitami tekstu i prostą tabelą (nagłówki i wiersze rozdzielane znakiem |);
   element Zalacznik w XML, odczyt i podgląd w szczegółach faktury.
+  Z formularza i ze szczegółów faktura z załącznikiem trafia automatycznie
+  do osobnej sesji wsadowej. Kolejka offline wysyła w ten sposób zapisany
+  XML bez zmiany jego bajtów. Przy niepewnym wyniku faktura pozostaje
+  „w toku”, a synchronizacja sprawdza sesję bez ponownej wysyłki.
   ⚠️ Wystawianie faktur z załącznikiem wymaga wcześniejszego zgłoszenia
   w e-Urzędzie Skarbowym.
 - **Wysyłanie faktur e-mailem** — „Wyślij e-mailem” w szczegółach faktury
