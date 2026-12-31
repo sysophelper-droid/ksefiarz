@@ -16,12 +16,25 @@ public struct ContractorLookupResult: Equatable, Sendable {
 }
 
 /// Pobieranie danych kontrahenta po NIP z publicznego API Wykazu podatników
-/// VAT Ministerstwa Finansów (wl-api.mf.gov.pl) — bez klucza API.
+/// VAT Ministerstwa Finansów (wykazpodatnikowvat.mf.gov.pl) — bez klucza API.
+///
+/// Kontrakt sprawdzony w dokumentacji MF 1.6.2 z 05.11.2026: status 200 niesie
+/// wynik, a błędy mają postać `{"code":"WL-…","message":"…"}` ze statusem 400,
+/// 429 (`WL-191`, dzienny limit) albo 500. Każda awaria kończy się wyjątkiem:
+/// `notFound` to odpowiedź wykazu, a `false` z `verifyAccount` to `NIE` wykazu
+/// albo numer, który nie ma 26 cyfr (bez zapytania).
 public struct ContractorLookupService {
 
     public enum LookupError: LocalizedError, Equatable {
         case invalidNIP
+        /// Wykaz odpowiedział, że nie zna podmiotu (to nie jest awaria).
         case notFound
+        /// Wyczerpany dzienny limit zapytań dla adresu IP (HTTP 429 / WL-191).
+        case limitExceeded
+        /// Usługa nieosiągalna: brak sieci, DNS, przekroczony czas, TLS.
+        case connectionFailed(String)
+        /// Odpowiedź niezgodna z kontraktem (np. strona HTML zamiast JSON).
+        case invalidResponse
         case serviceError(String)
 
         public var errorDescription: String? {
@@ -30,18 +43,28 @@ public struct ContractorLookupService {
                 return "Nieprawidłowy NIP — wymagane 10 cyfr z poprawną sumą kontrolną."
             case .notFound:
                 return "Nie znaleziono podmiotu o podanym NIP w wykazie podatników VAT."
+            case .limitExceeded:
+                return "Wyczerpano dzienny limit zapytań do wykazu podatników VAT dla tego adresu IP. "
+                    + "Dostęp może być zablokowany do północy — spróbuj ponownie jutro."
+            case .connectionFailed(let details):
+                return "Brak połączenia z wykazem podatników VAT: \(details)"
+            case .invalidResponse:
+                return "Wykaz podatników VAT zwrócił nieprawidłową odpowiedź — spróbuj ponownie później."
             case .serviceError(let details):
                 return "Błąd usługi wykazu podatników: \(details)"
             }
         }
     }
 
+    /// Oficjalny adres usługi (ścieżki `/api/...` dokłada klient).
+    public static let defaultBaseURL = URL(string: "https://wykazpodatnikowvat.mf.gov.pl")!
+
     private let transport: HTTPTransport
     private let baseURL: URL
 
     public init(
         transport: HTTPTransport = URLSession.shared,
-        baseURL: URL = URL(string: "https://wl-api.mf.gov.pl")!
+        baseURL: URL = ContractorLookupService.defaultBaseURL
     ) {
         self.transport = transport
         self.baseURL = baseURL
@@ -52,21 +75,13 @@ public struct ContractorLookupService {
         let cleaned = nip.filter(\.isNumber)
         guard InvoiceValidator.isValidNIP(cleaned) else { throw LookupError.invalidNIP }
 
-        let day = FA2Format.dateFormatter.string(from: date)
-        let url = baseURL.appending(path: "/api/search/nip/\(cleaned)")
-            .appending(queryItems: [URLQueryItem(name: "date", value: day)])
-        var request = URLRequest(url: url)
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-
-        let (data, response) = try await transport.send(request)
-        guard response.statusCode == 200 else {
-            // API zwraca błędy jako {"message": "..."} albo {"code","message"}.
-            let message = (try? JSONDecoder().decode(APIError.self, from: data))?.message
-            throw LookupError.serviceError(message ?? "HTTP \(response.statusCode)")
+        let decoded: SearchResponse = try await fetch("/api/search/nip/\(cleaned)", date: date)
+        guard let subject = decoded.result.subject else {
+            // „Nie ma podmiotu” mówi dopiero jawny `subject: null` albo odpowiedź
+            // opatrzona identyfikatorem zapytania. Pusty obiekt to awaria.
+            guard decoded.result.isExplicitlyEmpty else { throw LookupError.invalidResponse }
+            throw LookupError.notFound
         }
-
-        let decoded = try JSONDecoder().decode(SearchResponse.self, from: data)
-        guard let subject = decoded.result.subject else { throw LookupError.notFound }
 
         // Adres: firmy mają workingAddress, JDG często tylko residenceAddress.
         let address = Self.parseAddress(subject.workingAddress ?? subject.residenceAddress ?? "")
@@ -96,20 +111,71 @@ public struct ContractorLookupService {
         let needle = Self.normalizedAccount(account)
         guard needle.count == 26 else { return false }
 
+        let decoded: CheckResponse = try await fetch(
+            "/api/check/nip/\(cleanedNIP)/bank-account/\(needle)", date: date
+        )
+        // Kontrakt zna tylko TAK i NIE; cokolwiek innego nie jest werdyktem.
+        switch decoded.result.accountAssigned.uppercased() {
+        case "TAK": return true
+        case "NIE": return false
+        default: throw LookupError.invalidResponse
+        }
+    }
+
+    // MARK: Zapytanie i klasyfikacja błędów
+
+    /// Wspólne zapytanie GET obu metod: status inny niż 200, błąd sieci
+    /// i nieczytelna treść zawsze kończą się `LookupError`.
+    private func fetch<Response: Decodable>(_ path: String, date: Date) async throws -> Response {
         let day = FA2Format.dateFormatter.string(from: date)
-        let url = baseURL
-            .appending(path: "/api/check/nip/\(cleanedNIP)/bank-account/\(needle)")
+        let url = baseURL.appending(path: path)
             .appending(queryItems: [URLQueryItem(name: "date", value: day)])
         var request = URLRequest(url: url)
         request.setValue("application/json", forHTTPHeaderField: "Accept")
 
-        let (data, response) = try await transport.send(request)
-        guard response.statusCode == 200 else {
-            let message = (try? JSONDecoder().decode(APIError.self, from: data))?.message
-            throw LookupError.serviceError(message ?? "HTTP \(response.statusCode)")
+        let data: Data
+        let response: HTTPURLResponse
+        do {
+            (data, response) = try await transport.send(request)
+        } catch let error as URLError where error.code != .cancelled {
+            throw LookupError.connectionFailed(Self.connectionProblem(error.code))
+        } catch KSeFError.invalidResponse {
+            // Wspólny transport zgłasza tak odpowiedź inną niż HTTP.
+            throw LookupError.invalidResponse
         }
-        let decoded = try JSONDecoder().decode(CheckResponse.self, from: data)
-        return decoded.result.accountAssigned.uppercased() == "TAK"
+
+        guard response.statusCode == 200 else {
+            let apiError = try? JSONDecoder().decode(APIError.self, from: data)
+            if response.statusCode == 429 || apiError?.code == "WL-191" {
+                throw LookupError.limitExceeded
+            }
+            throw LookupError.serviceError(apiError?.message ?? "HTTP \(response.statusCode)")
+        }
+        do {
+            return try JSONDecoder().decode(Response.self, from: data)
+        } catch {
+            throw LookupError.invalidResponse
+        }
+    }
+
+    /// Polski opis problemu z siecią — systemowy `localizedDescription` bywa
+    /// po angielsku, bo zależy od lokalizacji bundla.
+    static func connectionProblem(_ code: URLError.Code) -> String {
+        switch code {
+        case .notConnectedToInternet, .dataNotAllowed, .internationalRoamingOff:
+            return "komputer nie ma dostępu do internetu."
+        case .timedOut:
+            return "usługa nie odpowiedziała na czas — spróbuj ponownie później."
+        case .cannotFindHost, .dnsLookupFailed:
+            return "nie znaleziono serwera usługi — sprawdź internet lub spróbuj ponownie później."
+        case .cannotConnectToHost, .networkConnectionLost:
+            return "serwer nie przyjął połączenia lub je przerwał — spróbuj ponownie później."
+        case .secureConnectionFailed, .serverCertificateUntrusted, .serverCertificateHasBadDate,
+             .serverCertificateNotYetValid, .serverCertificateHasUnknownRoot:
+            return "nie udało się nawiązać bezpiecznego połączenia (certyfikat serwera)."
+        default:
+            return "błąd sieci (kod \(code.rawValue)) — spróbuj ponownie później."
+        }
     }
 
     /// Numer rachunku sprowadzony do samych cyfr (NRB, 26 cyfr).
@@ -165,6 +231,21 @@ public struct ContractorLookupService {
         let result: Result
         struct Result: Decodable {
             let subject: Subject?
+            /// Brak podmiotu potwierdzony przez usługę, a nie wynikający
+            /// z pustej lub obciętej odpowiedzi.
+            let isExplicitlyEmpty: Bool
+
+            private enum CodingKeys: String, CodingKey {
+                case subject, requestId
+            }
+
+            init(from decoder: Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                subject = try container.decodeIfPresent(Subject.self, forKey: .subject)
+                let requestId = try container.decodeIfPresent(String.self, forKey: .requestId) ?? ""
+                isExplicitlyEmpty = subject == nil
+                    && (container.contains(.subject) || !requestId.isEmpty)
+            }
         }
     }
 
@@ -184,6 +265,7 @@ public struct ContractorLookupService {
     }
 
     private struct APIError: Decodable {
+        let code: String?
         let message: String?
     }
 }
