@@ -30,7 +30,7 @@ public struct InvoiceDetailView: View {
     /// Podgląd surowego XML — domyślnie zwinięty (rzadko potrzebny).
     @State private var isXMLExpanded = false
     @State private var isVerifyingAccount = false
-    @State private var accountVerification: (isValid: Bool, message: String)?
+    @State private var accountVerification: WhiteListAccountVerdict?
     /// Formularz nowej wpłaty (historia wpłat).
     @State private var newPaymentAmount: Double?
     @State private var newPaymentDate = Date.now
@@ -427,10 +427,9 @@ public struct InvoiceDetailView: View {
                             if let accountVerification {
                                 Label(
                                     accountVerification.message,
-                                    systemImage: accountVerification.isValid
-                                        ? "checkmark.seal.fill" : "exclamationmark.triangle.fill"
+                                    systemImage: ContractorVerificationView.icon(for: accountVerification.severity)
                                 )
-                                .foregroundStyle(accountVerification.isValid ? .green : .red)
+                                .foregroundStyle(ContractorVerificationView.color(for: accountVerification.severity))
                                 .font(.callout)
                             }
                         }
@@ -987,11 +986,9 @@ public struct InvoiceDetailView: View {
             let onList = try await ContractorLookupService().verifyAccount(
                 nip: invoice.sellerNIP, account: account
             )
-            accountVerification = onList
-                ? (true, "Rachunek na białej liście (stan na dziś).")
-                : (false, "Rachunku BRAK na białej liście — zweryfikuj przed przelewem!")
+            accountVerification = onList ? .listed : .notListed
         } catch {
-            accountVerification = (false, error.localizedDescription)
+            accountVerification = .unverified(error.localizedDescription)
         }
     }
 

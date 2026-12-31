@@ -3,7 +3,7 @@ import Foundation
 // MARK: - Status rejestracji VAT (Wykaz podatników — „Biała lista”)
 
 /// Status podmiotu w Wykazie podatników VAT (rozpoznany z pola `statusVat`
-/// zwracanego przez `wl-api.mf.gov.pl` albo z braku podmiotu w wykazie).
+/// zwracanego przez `wykazpodatnikowvat.mf.gov.pl` albo z braku podmiotu w wykazie).
 public enum VATRegistrationStatus: String, Sendable, Equatable {
     /// Czynny podatnik VAT.
     case active
@@ -76,6 +76,34 @@ public enum ContractorVerificationSeverity: Int, Sendable, Equatable, Comparable
     case critical = 3
 
     public static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
+}
+
+// MARK: - Werdykt sprawdzenia rachunku
+
+/// Wynik sprawdzenia rachunku w wykazie podatników VAT. „Nie sprawdzono” jest
+/// osobnym stanem: awaria usługi nie mówi nic o rachunku, więc nie może
+/// wyglądać jak rachunek spoza wykazu.
+public enum WhiteListAccountVerdict: Sendable, Equatable {
+    case listed
+    case notListed
+    /// Nie udało się sprawdzić — komunikat przyczyny.
+    case unverified(String)
+
+    public var severity: ContractorVerificationSeverity {
+        switch self {
+        case .listed: return .ok
+        case .notListed: return .critical
+        case .unverified: return .warning
+        }
+    }
+
+    public var message: String {
+        switch self {
+        case .listed: return "Rachunek na białej liście (stan na dziś)."
+        case .notListed: return "Rachunku BRAK na białej liście — zweryfikuj przed przelewem!"
+        case .unverified(let reason): return "Nie sprawdzono rachunku. \(reason)"
+        }
+    }
 }
 
 // MARK: - Wynik weryfikacji kontrahenta

@@ -51,7 +51,8 @@ Sources/KsefiarzCore/
                stopka na każdej stronie), BatchInvoicePDFBuilder (PDFKit:
                scalenie kompletnych wydruków wielu faktur w kolejności listy),
                TokenStore (token w pęku kluczy), ContractorLookupService (Biała
-               lista VAT, wl-api.mf.gov.pl — publiczne, bez klucza),
+               lista VAT, wykazpodatnikowvat.mf.gov.pl — publiczne, bez
+               klucza; sekcja „Biała lista VAT”),
                VIESLookupService (weryfikacja VAT-UE kontrahentów UE, REST API
                VIES Komisji Europejskiej ec.europa.eu/taxation_customs/vies —
                publiczne, bez klucza; odpowiednik ContractorLookupService dla
@@ -228,7 +229,9 @@ Sources/KsefiarzCore/
                klasyfikacja statusu VAT VATRegistrationStatus, model wyniku
                ContractorVerificationResult z ustaleniami i wagami
                OK/info/ostrzeżenie/krytyczne, budowa werdyktu z 3 źródeł —
-               NIP, Biała lista, uprawnienia KSeF Received),
+               NIP, Biała lista, uprawnienia KSeF Received; osobno
+               WhiteListAccountVerdict: rachunek na liście / spoza listy /
+               nie sprawdzono),
                VIESVerification (czysta logika weryfikacji VAT-UE: status
                VIESRegistrationStatus, wynik VIESVerificationResult reużywa
                wag i wierszy ustaleń karty krajowej, build() z wyniku VIES;
@@ -986,6 +989,31 @@ unikalności = kraj+numer+flaga): **Grupa1** WDT/część C
 **P_Dd=1 wymagane** — flaga transakcji trójstronnej}; **Grupa2** WNT/część D
 {P_Na, P_Nb, P_Nc, **P_Nd=1**}; **Grupa3** usługi/część E {P_Ua, P_Ub, P_Uc —
 bez flagi}; Grupa4 (call-off stock) NIE generowana (brak modelu danych).
+
+## Biała lista VAT — Wykaz podatników VAT
+
+Klient: `ContractorLookupService`. Fakty z dokumentacji MF 1.6.2 (05.11.2026,
+<https://www.gov.pl/web/kas/api-wykazu-podatnikow-vat>) i z żywych odpowiedzi
+z 31.12.2026:
+
+- Adres: `https://wykazpodatnikowvat.mf.gov.pl`, ścieżki
+  `/api/search/nip/{nip}?date=` i `/api/check/nip/{nip}/bank-account/{nrb}?date=`.
+  Poprzedni host `wl-api.mf.gov.pl` MF obsługiwało do 1.12.2026.
+- Zmiany 1.6.0–1.6.2 nie dotykają używanych pól: doszło `exemptionSmeDate`
+  oraz osobna usługa API WL2 (`/api2/...`), z której nie korzystamy.
+  W podmiocie wymagane jest tylko `name`. `check` odpowiada `TAK`/`NIE`
+  i dotyczy rachunków podmiotu **czynnego**.
+- Błędy: `{"code":"WL-…","message":"…"}` ze statusem 400 (dane wejściowe, ale
+  też trwająca aktualizacja bazy: WL-195, WL-196), 429 (WL-191, limit) albo
+  500 (WL-100, WL-197).
+- Limity dzienne na adres IP: 100 zapytań `search`, 5000 podmiotów `check`. Po
+  wyczerpaniu jednego z nich MF może zablokować do 0:00 obie metody
+  i wyszukiwarkę WWW. Dlatego testy nigdy nie odpytują usługi.
+- **Awaria to nie werdykt.** `notFound` wymaga jawnego `subject: null` albo
+  `requestId` w odpowiedzi, a `verifyAccount` zwraca `false` wyłącznie dla
+  `NIE` (lub numeru, który nie ma 26 cyfr). Limit, brak sieci, HTML zamiast
+  JSON i pusty wynik kończą się osobnymi przypadkami `LookupError`; w widoku
+  faktury to pomarańczowe „Nie sprawdzono rachunku”, a nie czerwone „BRAK”.
 
 ## VIES — weryfikacja VAT-UE kontrahentów UE (D3)
 

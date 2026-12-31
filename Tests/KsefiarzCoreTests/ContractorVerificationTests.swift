@@ -326,7 +326,7 @@ struct ContractorVerificationServiceTests {
     }
 
     private func whiteListService(transport: MockTransport) -> ContractorLookupService {
-        ContractorLookupService(transport: transport, baseURL: URL(string: "https://wl-api.example")!)
+        ContractorLookupService(transport: transport, baseURL: URL(string: "https://wykaz.example")!)
     }
 
     private let activeSubject = Data("""
