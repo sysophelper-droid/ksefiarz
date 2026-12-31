@@ -422,8 +422,10 @@ Tests/KsefiarzCoreTests/          # Swift Testing — model, parser, usługa, kr
   numer dokumentu, daty, sprzedawca z NIP/VAT ID i adresem (NIP walidowany
   sumą kontrolną, NIP własnej firmy pomijany), kwoty netto/VAT/brutto,
   waluta, rachunek NRB (walidacja IBAN), termin i forma płatności.
-  PDF z warstwą tekstową czytany jest wprost (bez strat OCR); rozpoznane
-  dane zawsze wymagają weryfikacji przed zapisem.
+  PDF z warstwą tekstową czytany jest wprost. Przy niepełnym zapisie
+  kwoty, rozbieżnych odczytach skanu lub niezgodności sumy netto i VAT
+  z brutto aplikacja pozostawia kwoty bez zmian i wyświetla ostrzeżenie.
+  Rozpoznane dane zawsze wymagają weryfikacji przed zapisem.
 - **Raporty sprzedaży i kosztów** (sekcja „Raporty” w pasku bocznym) —
   top kontrahenci sprzedaży (wykres + tabela: liczba faktur, netto,
   brutto), przychody per towar/usługa (z pozycji faktur) oraz koszty per

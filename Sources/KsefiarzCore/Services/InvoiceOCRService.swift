@@ -39,16 +39,23 @@ public enum InvoiceOCRService {
     private static let renderDPI: CGFloat = 300
     private static let maxRenderDimension: CGFloat = 4000
 
-    /// Rozpoznaje linie tekstu (w kolejności czytania) z pliku PDF
-    /// albo obrazu pod wskazanym adresem.
-    public static func recognizeTextLines(at url: URL) async throws -> [String] {
-        // Vision jest kosztowny obliczeniowo — praca poza główną kolejką.
+    /// Odczyt do formularza zachowuje również konkurencyjne wyniki Vision.
+    public static func extract(at url: URL, ownNIP: String? = nil) async throws -> InvoiceOCRExtraction {
         try await Task.detached(priority: .userInitiated) {
-            try recognizeTextLinesSync(at: url)
+            let lines = try recognizeTextLinesSync(at: url)
+            return InvoiceOCRParser.parse(recognizedLines: lines, ownNIP: ownNIP)
         }.value
     }
 
-    private static func recognizeTextLinesSync(at url: URL) throws -> [String] {
+    /// Surowy tekst w kolejności czytania, bez informacji o rozbieżnościach.
+    /// Do wypełnienia pól faktury używaj metody extract(at:ownNIP:).
+    public static func recognizeTextLines(at url: URL) async throws -> [String] {
+        try await Task.detached(priority: .userInitiated) {
+            try recognizeTextLinesSync(at: url).map(\.text)
+        }.value
+    }
+
+    private static func recognizeTextLinesSync(at url: URL) throws -> [InvoiceOCRLine] {
         if let pdf = PDFDocument(url: url) {
             return try recognizeLines(pdf: pdf)
         }
@@ -62,19 +69,19 @@ public enum InvoiceOCRService {
 
     // MARK: - PDF
 
-    private static func recognizeLines(pdf: PDFDocument) throws -> [String] {
+    private static func recognizeLines(pdf: PDFDocument) throws -> [InvoiceOCRLine] {
         guard pdf.pageCount > 0 else { throw InvoiceOCRError.emptyDocument }
-        var lines: [String] = []
+        var lines: [InvoiceOCRLine] = []
         for pageIndex in 0..<min(pdf.pageCount, maxPages) {
             guard let page = pdf.page(at: pageIndex) else { continue }
             let textLayer = page.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             if textLayer.filter({ !$0.isWhitespace }).count >= minTextLayerCharacters {
-                lines.append(contentsOf: textLayer.components(separatedBy: .newlines))
+                lines.append(contentsOf: textLayer.components(separatedBy: .newlines).map { InvoiceOCRLine(text: $0) })
             } else if let image = render(page: page) {
                 lines.append(contentsOf: try ocrLines(cgImage: image))
             }
         }
-        guard lines.contains(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }) else {
+        guard lines.contains(where: { !$0.text.trimmingCharacters(in: .whitespaces).isEmpty }) else {
             throw InvoiceOCRError.noTextRecognized
         }
         return lines
@@ -115,11 +122,9 @@ public enum InvoiceOCRService {
 
     // MARK: - Vision
 
-    /// Rozpoznaje tekst na obrazie i zwraca linie w kolejności czytania
-    /// (z góry na dół, w wierszu od lewej).
-    private static func ocrLines(cgImage: CGImage) throws -> [String] {
+    private static func textRequest(level: VNRequestTextRecognitionLevel) -> VNRecognizeTextRequest {
         let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
+        request.recognitionLevel = level
         request.usesLanguageCorrection = true
         // Polski + angielski, ale tylko w formie faktycznie wspieranej przez
         // Vision na tym systemie (żądanie niewspieranego języka kończy się
@@ -131,10 +136,23 @@ public enum InvoiceOCRService {
             }
             if !available.isEmpty { request.recognitionLanguages = available }
         }
+        return request
+    }
 
+    /// Rozpoznaje tekst na obrazie i zwraca linie w kolejności czytania
+    /// (z góry na dół, w wierszu od lewej).
+    private static func ocrLines(cgImage: CGImage) throws -> [InvoiceOCRLine] {
+        let request = textRequest(level: .accurate)
         let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
         try handler.perform([request])
         let observations = request.results ?? []
+
+        // Nawet wszystkie propozycje .accurate potrafią gubić tę samą cyfrę.
+        // Drugi tryb czyta tę samą bitmapę. Gdy zawiedzie, zachowujemy inne
+        // pola, a brak potwierdzenia kwoty traktujemy jak niepewny odczyt.
+        let verification = textRequest(level: .fast)
+        try? handler.perform([verification])
+        let checks = (verification.results ?? []).sorted { $0.boundingBox.minX < $1.boundingBox.minX }
 
         // Vision zwraca współrzędne znormalizowane z początkiem w lewym
         // dolnym rogu — sortowanie od góry, w obrębie wiersza od lewej.
@@ -147,6 +165,20 @@ public enum InvoiceOCRService {
             if lhsRow != rhsRow { return lhsRow < rhsRow }
             return lhs.boundingBox.minX < rhs.boundingBox.minX
         }
-        return sorted.compactMap { $0.topCandidates(1).first?.string }
+        return sorted.compactMap { observation in
+            let candidates = observation.topCandidates(2)
+            guard let text = candidates.first?.string else { return nil }
+            var line = InvoiceOCRLine(text: text)
+            guard candidates.contains(where: { !InvoiceOCRParser.amounts(in: $0.string).isEmpty }) else { return line }
+            line.alternatives = candidates.dropFirst().map(\.string)
+            // Oba tryby mogą inaczej dzielić wiersz na fragmenty. Porównujemy
+            // ten sam obszar strony, a nie numery obserwacji.
+            let box = observation.boundingBox
+            let check = checks.filter {
+                box.contains(CGPoint(x: $0.boundingBox.midX, y: $0.boundingBox.midY))
+            }.compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+            line.alternatives.append(check)
+            return line
+        }
     }
 }

@@ -6,7 +6,7 @@ import PDFKit
 import Testing
 @testable import KsefiarzCore
 
-@Suite("OCR faktur kosztowych — odczyt PDF z warstwą tekstową")
+@Suite("OCR faktur kosztowych — PDF i obrazy", .serialized)
 struct InvoiceOCRServiceTests {
 
     /// Tworzy plik PDF z warstwą tekstową (Core Text) — jak faktura
@@ -52,13 +52,17 @@ struct InvoiceOCRServiceTests {
         #expect(extraction.grossAmount == 615.00)
         #expect(extraction.currency == "PLN")
         #expect(extraction.issueDate == FA2Format.dateFormatter.date(from: "2026-07-10"))
+        let formFields = try await InvoiceOCRService.extract(at: url)
+        #expect(formFields == extraction)
     }
 
     /// Rysuje linie tekstu na białej bitmapie — syntetyczny „skan” faktury
     /// do testów prawdziwej ścieżki Vision.
-    private func makeScanImage(lines: [String]) throws -> CGImage {
-        let width = 1200
-        let height = 400 + lines.count * 60
+    private func makeScanImage(
+        lines: [String],
+        width: Int = 1200, height: Int = 700, fontSize: CGFloat = 28,
+        angle: CGFloat = 0
+    ) throws -> CGImage {
         guard let context = CGContext(
             data: nil, width: width, height: height, bitsPerComponent: 8,
             bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
@@ -66,7 +70,8 @@ struct InvoiceOCRServiceTests {
         ) else { throw InvoiceOCRError.unreadableFile }
         context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
         context.fill(CGRect(x: 0, y: 0, width: width, height: height))
-        let font = CTFontCreateWithName("Helvetica" as CFString, 28, nil)
+        context.rotate(by: angle * .pi / 180)
+        let font = CTFontCreateWithName("Helvetica" as CFString, fontSize, nil)
         for (idx, line) in lines.enumerated() {
             let attributed = NSAttributedString(string: line, attributes: [
                 NSAttributedString.Key(kCTFontAttributeName as String): font,
@@ -118,17 +123,14 @@ struct InvoiceOCRServiceTests {
         try png.write(to: url)
         defer { try? FileManager.default.removeItem(at: url) }
 
-        let lines = try await InvoiceOCRService.recognizeTextLines(at: url)
-        let extraction = InvoiceOCRParser.parse(lines: lines)
+        let extraction = try await InvoiceOCRService.extract(at: url)
         #expect(extraction.documentNumber == "FV/123/2026")
         #expect(extraction.issueDate == FA2Format.dateFormatter.date(from: "2026-07-10"))
         #expect(extraction.sellerTaxID == "5261040828")
         #expect(extraction.grossAmount == 1230.00)
     }
 
-    @Test("PDF-skan (obraz bez warstwy tekstowej) przechodzi przez OCR Vision")
-    func visionOCRFromScannedPDF() async throws {
-        let image = try makeScanImage(lines: Self.scanLines)
+    private func makeScannedPDF(_ image: CGImage) throws -> URL {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("ocr-test-\(UUID().uuidString).pdf")
         var mediaBox = CGRect(x: 0, y: 0, width: 595, height: 842)
@@ -137,13 +139,65 @@ struct InvoiceOCRServiceTests {
         context.draw(image, in: mediaBox) // sam obraz — zero tekstu w warstwie
         context.endPDFPage()
         context.closePDF()
+        return url
+    }
+
+    @Test("PDF-skan (obraz bez warstwy tekstowej) przechodzi przez OCR Vision")
+    func visionOCRFromScannedPDF() async throws {
+        // Ta sama szerokość i czcionka co w PNG, tylko wysokość w proporcji A4.
+        let image = try makeScanImage(lines: Self.scanLines, height: 1698)
+        let url = try makeScannedPDF(image)
         defer { try? FileManager.default.removeItem(at: url) }
 
-        let lines = try await InvoiceOCRService.recognizeTextLines(at: url)
-        let extraction = InvoiceOCRParser.parse(lines: lines)
+        let extraction = try await InvoiceOCRService.extract(at: url)
         #expect(extraction.documentNumber == "FV/123/2026")
         #expect(extraction.sellerTaxID == "5261040828")
         #expect(extraction.grossAmount == 1230.00)
+    }
+
+    @Test("Skan A4 zachowuje grosze i tysiące także po przekrzywieniu lub przy niższej rozdzielczości")
+    func visionOCRFromA4Scans() async throws {
+        let cases: [(amount: String, gross: Double, angle: CGFloat, lowResolution: Bool)] = [
+            ("1 230,00", 1230, 0, false),
+            ("12 345,67", 12345.67, 1.5, false),
+            ("4567,89", 4567.89, 0, true),
+            ("980,00", 980, -1, true),
+        ]
+        for sample in cases {
+            let lines = Array(Self.scanLines.dropLast()) + ["Do zaplaty: \(sample.amount) PLN"]
+            let image = try makeScanImage(
+                lines: lines, width: sample.lowResolution ? 827 : 1240,
+                height: sample.lowResolution ? 1169 : 1754,
+                fontSize: sample.lowResolution ? 22 : 34, angle: sample.angle
+            )
+            let url = try makeScannedPDF(image)
+            defer { try? FileManager.default.removeItem(at: url) }
+            let extraction = try await InvoiceOCRService.extract(at: url)
+            #expect(!extraction.amountsNeedReview, "Skan \(sample.amount)")
+            #expect(extraction.grossAmount == sample.gross, "Skan \(sample.amount)")
+        }
+    }
+
+    @Test("Skan 1200 × 700 rozciągnięty na A4 nie wstawia zaniżonej kwoty do formularza")
+    func visionOCRFromStretchedPDF() async throws {
+        let image = try makeScanImage(lines: Self.scanLines)
+        let url = try makeScannedPDF(image)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let extraction = try await InvoiceOCRService.extract(at: url)
+        #expect(extraction.documentNumber == "FV/123/2026")
+        #expect(extraction.sellerTaxID == "5261040828")
+        var draft = ManualPurchaseDraft()
+        draft.netAmount = 100
+        draft.vatAmount = 23.45
+        let merged = extraction.applied(to: draft)
+        if extraction.amountsNeedReview {
+            #expect(extraction.grossAmount == nil)
+            #expect(merged.netAmount == draft.netAmount && merged.vatAmount == draft.vatAmount)
+        } else {
+            // Inna wersja Vision może poprawnie odczytać także rozciągnięty skan.
+            #expect(extraction.grossAmount == 1230.00)
+            #expect(merged.grossAmount == 1230.00)
+        }
     }
 
     @Test("Wczytanie zdjęcia stosuje orientację EXIF przed OCR")
